@@ -55,29 +55,25 @@ export function disconnectGoogleAccount(
   });
 }
 
-export type ParsedClientConfig = {
-  clientId: string;
-  clientSecret: string;
-};
+export type SetupPage =
+  | "create_project"
+  | "enable_drive_api"
+  | "consent_screen"
+  | "audience"
+  | "create_client";
 
-type ClientJson = {
-  installed?: { client_id?: string; client_secret?: string };
-  web?: { client_id?: string; client_secret?: string };
-};
+export function openSetupPage(page: SetupPage): Promise<void> {
+  return invoke("open_setup_page", { page });
+}
 
-export function parseGoogleClientJson(
-  text: string
-): ParsedClientConfig | null {
-  try {
-    const parsed = JSON.parse(text) as ClientJson;
-    const source = parsed.installed ?? parsed.web;
-    const clientId = source?.client_id?.trim() ?? "";
-    const clientSecret = source?.client_secret?.trim() ?? "";
-    if (clientId.length >= 5 && clientSecret.length > 0) {
-      return { clientId, clientSecret };
-    }
-    return null;
-  } catch {
-    return null;
-  }
+export function importOauthClientJson(text: string): Promise<void> {
+  return invoke("import_oauth_client_json", { text });
+}
+
+export function importOauthClientFile(path: string): Promise<void> {
+  return invoke("import_oauth_client_file", { path });
+}
+
+export function findDownloadedClientFile(): Promise<string | null> {
+  return invoke<string | null>("find_downloaded_client_file");
 }

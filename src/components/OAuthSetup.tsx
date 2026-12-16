@@ -1,35 +1,188 @@
-import { useState } from "react";
-import { parseGoogleClientJson, saveOauthConfiguration } from "../lib/oauth";
+import { useEffect, useRef, useState } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import {
+  findDownloadedClientFile,
+  importOauthClientFile,
+  importOauthClientJson,
+  openSetupPage,
+  type SetupPage,
+} from "../lib/oauth";
 
 type Props = {
   onSaved: () => void;
   onClose: () => void;
 };
 
+type Step = {
+  title: string;
+  short: string;
+  page?: SetupPage;
+  linkLabel?: string;
+  details: string[];
+};
+
+const STEPS: Step[] = [
+  {
+    title: "Create a project",
+    short: "A free Google Cloud project",
+    page: "create_project",
+    linkLabel: "Open project page",
+    details: [
+      "Sign in with the Google account whose Drive you want to tidy.",
+      "Name the project anything you like, for example Tidy, and press Create.",
+      "Make sure the new project is selected at the top of the page before the next step.",
+    ],
+  },
+  {
+    title: "Turn on Drive API",
+    short: "Lets the project read Drive",
+    page: "enable_drive_api",
+    linkLabel: "Open Google Drive API",
+    details: ["Press Enable. It takes a few seconds."],
+  },
+  {
+    title: "Consent screen",
+    short: "Name the app",
+    page: "consent_screen",
+    linkLabel: "Open consent screen",
+    details: [
+      "Press Get started if Google asks.",
+      "App name: Tidy. Support email and contact email: your own address.",
+      "Audience: choose External, then agree and press Create.",
+    ],
+  },
+  {
+    title: "Publish the app",
+    short: "Stops weekly sign-outs",
+    page: "audience",
+    linkLabel: "Open audience page",
+    details: [
+      "Press Publish app and confirm. The status should read In production.",
+      "While the app is in Testing, Google signs Tidy out every 7 days.",
+      "Publishing only keeps your own client signed in. Nobody else can find it.",
+    ],
+  },
+  {
+    title: "Create the client",
+    short: "Desktop app, then download",
+    page: "create_client",
+    linkLabel: "Open client page",
+    details: [
+      "Application type: Desktop app. Name: Tidy. Press Create.",
+      "In the window that opens, press Download JSON.",
+    ],
+  },
+  {
+    title: "Add it to Tidy",
+    short: "Drop or choose the file",
+    details: [],
+  },
+];
+
+const LAST_STEP = STEPS.length - 1;
+const PUBLISH_STEP = 3;
+
+function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
 export function OAuthSetup({ onSaved, onClose }: Props) {
-  const [clientJson, setClientJson] = useState("");
+  const [step, setStep] = useState(0);
+  const [published, setPublished] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [downloadedFile, setDownloadedFile] = useState<string | null>(null);
+  const [showPaste, setShowPaste] = useState(false);
+  const [clientJson, setClientJson] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
 
-  async function handleSave() {
-    const parsed = parseGoogleClientJson(clientJson);
-    if (!parsed) {
-      setError(
-        "That doesn't look like a Google OAuth desktop client file. Paste the full contents of your downloaded client_secret.json."
-      );
-      return;
-    }
+  const current = STEPS[step];
+  const onFileStep = step === LAST_STEP;
+
+  async function save(run: () => Promise<void>) {
     setBusy(true);
     setError(null);
     try {
-      await saveOauthConfiguration(parsed.clientId, parsed.clientSecret);
-      onSaved();
+      await run();
+      onSavedRef.current();
     } catch (saveError) {
       setError(String(saveError));
     } finally {
       setBusy(false);
     }
   }
+
+  // Look in Downloads whenever the file step opens, so a fresh
+  // client_secret file can be added with one press.
+  useEffect(() => {
+    if (!onFileStep) return;
+    let active = true;
+    findDownloadedClientFile()
+      .then((path) => {
+        if (active) setDownloadedFile(path);
+      })
+      .catch(() => {
+        if (active) setDownloadedFile(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [onFileStep]);
+
+  // Tauri handles file drops natively, so listen on the webview rather
+  // than relying on HTML drag events.
+  useEffect(() => {
+    if (!onFileStep) return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setDragging(true);
+        } else if (payload.type === "leave") {
+          setDragging(false);
+        } else if (payload.type === "drop") {
+          setDragging(false);
+          const path = payload.paths[0];
+          if (path) void save(() => importOauthClientFile(path));
+        }
+      })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [onFileStep]);
+
+  async function handleOpenPage(page: SetupPage) {
+    setError(null);
+    try {
+      await openSetupPage(page);
+    } catch (openError) {
+      setError(String(openError));
+    }
+  }
+
+  async function handlePickedFile(file: File | undefined) {
+    if (!file) return;
+    const text = await file.text();
+    await save(() => importOauthClientJson(text));
+  }
+
+  function goTo(next: number) {
+    setError(null);
+    setStep(Math.max(0, Math.min(LAST_STEP, next)));
+  }
+
+  const nextBlocked = step === PUBLISH_STEP && !published;
 
   return (
     <div className="modal-backdrop" role="presentation">
@@ -44,8 +197,8 @@ export function OAuthSetup({ onSaved, onClose }: Props) {
               </svg>
             </span>
             <div>
-              <span className="modal-kicker">Private connection</span>
-              <h2 id="oauth-setup-title">Bring your own Google client</h2>
+              <span className="modal-kicker">Private connection · about 5 minutes</span>
+              <h2 id="oauth-setup-title">Set up your Google client</h2>
             </div>
           </div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="Close">
@@ -56,30 +209,123 @@ export function OAuthSetup({ onSaved, onClose }: Props) {
         </div>
 
         <p className="oauth-intro">
-          Tidy connects directly from this device. Your Google configuration stays local and your
-          refresh token is stored in the system keychain.
+          Tidy talks to Google with your own client, so your data never passes through anyone
+          else's server. Each step opens the right Google Cloud page in your browser.
         </p>
 
-        <ol className="setup-steps">
-          <li><span>1</span><div><strong>Create a client</strong><small>Choose Desktop app in Google Cloud Console.</small></div></li>
-          <li><span>2</span><div><strong>Download JSON</strong><small>Download the generated client configuration.</small></div></li>
-          <li><span>3</span><div><strong>Paste it below</strong><small>Tidy validates it before saving locally.</small></div></li>
+        <ol className="wizard-steps" aria-label="Setup steps">
+          {STEPS.map((item, index) => (
+            <li
+              key={item.title}
+              className={index === step ? "is-current" : index < step ? "is-done" : undefined}
+              aria-current={index === step ? "step" : undefined}
+            >
+              <button type="button" onClick={() => goTo(index)} disabled={index > step}>
+                <span>{index < step ? "✓" : index + 1}</span>
+                <strong>{item.title}</strong>
+              </button>
+            </li>
+          ))}
         </ol>
 
-        <div className={`config-field ${clientJson ? "has-value" : ""}`}>
-          <div className="config-field-heading">
-            <label className="field-label" htmlFor="client-json">Client configuration</label>
-            <span>JSON</span>
-          </div>
-          <textarea
-            id="client-json"
-            className="text-area"
-            value={clientJson}
-            onChange={(event) => setClientJson(event.target.value)}
-            placeholder='Paste the contents of client_secret.json here'
-            spellCheck={false}
-          />
-        </div>
+        <section className="wizard-panel">
+          <h3>
+            {step + 1}. {current.title}
+            <small>{current.short}</small>
+          </h3>
+
+          {current.details.length > 0 ? (
+            <ul className="wizard-details">
+              {current.details.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          ) : null}
+
+          {current.page ? (
+            <button className="wizard-link" type="button" onClick={() => handleOpenPage(current.page!)}>
+              {current.linkLabel}
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M8 4H4v12h12v-4M11 4h5v5M16 4l-7 7" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          ) : null}
+
+          {step === PUBLISH_STEP ? (
+            <label className="wizard-check">
+              <input
+                type="checkbox"
+                checked={published}
+                onChange={(event) => setPublished(event.target.checked)}
+              />
+              <span>The status reads In production</span>
+            </label>
+          ) : null}
+
+          {onFileStep ? (
+            <>
+              {downloadedFile ? (
+                <div className="wizard-found">
+                  <span>
+                    Found <code>{fileName(downloadedFile)}</code> in Downloads.
+                  </span>
+                  <button
+                    className="modal-primary-action"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => save(() => importOauthClientFile(downloadedFile))}
+                  >
+                    Use this file
+                  </button>
+                </div>
+              ) : null}
+
+              <div className={`drop-zone ${dragging ? "is-dragging" : ""}`}>
+                <strong>Drop client_secret .json here</strong>
+                <span>or</span>
+                <button className="secondary-action" type="button" disabled={busy} onClick={() => fileInput.current?.click()}>
+                  Choose file
+                </button>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept=".json,application/json"
+                  hidden
+                  onChange={(event) => {
+                    void handlePickedFile(event.target.files?.[0]);
+                    event.target.value = "";
+                  }}
+                />
+              </div>
+
+              <button className="wizard-text-button" type="button" onClick={() => setShowPaste((value) => !value)}>
+                {showPaste ? "Hide paste box" : "Paste the JSON instead"}
+              </button>
+
+              {showPaste ? (
+                <div className={`config-field ${clientJson ? "has-value" : ""}`}>
+                  <div className="config-field-heading">
+                    <label className="field-label" htmlFor="client-json">Client configuration</label>
+                    <span>JSON</span>
+                  </div>
+                  <textarea
+                    id="client-json"
+                    className="text-area"
+                    value={clientJson}
+                    onChange={(event) => setClientJson(event.target.value)}
+                    placeholder="Paste the contents of client_secret.json here"
+                    spellCheck={false}
+                  />
+                </div>
+              ) : null}
+
+              <p className="wizard-hint">
+                When you sign in, Google says it hasn't verified the app. That's expected for your
+                own client: choose Advanced, then Go to Tidy.
+              </p>
+            </>
+          ) : null}
+        </section>
 
         {error ? <p className="field-error" role="alert">{error}</p> : null}
 
@@ -89,17 +335,36 @@ export function OAuthSetup({ onSaved, onClose }: Props) {
         </div>
 
         <div className="modal-actions">
-          <button className="secondary-action" type="button" onClick={onClose}>
-            Not now
-          </button>
-          <button
-            className="modal-primary-action"
-            type="button"
-            onClick={handleSave}
-            disabled={busy || clientJson.trim().length === 0}
-          >
-            {busy ? "Saving..." : "Save and continue"}
-          </button>
+          {step === 0 ? (
+            <button className="secondary-action" type="button" onClick={onClose}>
+              Not now
+            </button>
+          ) : (
+            <button className="secondary-action" type="button" onClick={() => goTo(step - 1)} disabled={busy}>
+              Back
+            </button>
+          )}
+          {onFileStep ? (
+            showPaste ? (
+              <button
+                className="modal-primary-action"
+                type="button"
+                onClick={() => save(() => importOauthClientJson(clientJson))}
+                disabled={busy || clientJson.trim().length === 0}
+              >
+                {busy ? "Saving..." : "Save and continue"}
+              </button>
+            ) : null
+          ) : (
+            <button
+              className="modal-primary-action"
+              type="button"
+              onClick={() => goTo(step + 1)}
+              disabled={nextBlocked}
+            >
+              Next
+            </button>
+          )}
         </div>
       </div>
     </div>

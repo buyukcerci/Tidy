@@ -1,6 +1,7 @@
 mod database;
 mod keychain;
 mod oauth;
+mod setup;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -162,12 +163,49 @@ fn save_oauth_configuration(
     if client_id.len() < 5 || client_secret.is_empty() {
         return Err("The provided OAuth client details are incomplete.".to_string());
     }
+    store_client_credentials(&app, client_id, client_secret)
+}
 
+fn store_client_credentials(
+    app: &AppHandle,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<(), String> {
     let data_dir = app
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
     database::save_oauth_config(&data_dir, client_id, client_secret)
+}
+
+/// Opens one of the fixed Cloud Console pages for the setup wizard.
+#[tauri::command]
+fn open_setup_page(page: setup::SetupPage) -> Result<(), String> {
+    opener::open(page.url()).map_err(|_| "Tidy couldn't open your browser.".to_string())
+}
+
+/// Saves a client from pasted or picked JSON text.
+#[tauri::command]
+fn import_oauth_client_json(app: AppHandle, text: String) -> Result<(), String> {
+    let credentials =
+        setup::parse_client_json(&text).map_err(|error| error.message().to_string())?;
+    store_client_credentials(&app, &credentials.client_id, &credentials.client_secret)
+}
+
+/// Saves a client from a file path, used for drag and drop and the
+/// Downloads suggestion.
+#[tauri::command]
+fn import_oauth_client_file(app: AppHandle, path: String) -> Result<(), String> {
+    let credentials = setup::read_client_file(std::path::Path::new(&path))
+        .map_err(|error| error.message().to_string())?;
+    store_client_credentials(&app, &credentials.client_id, &credentials.client_secret)
+}
+
+/// Looks for a freshly downloaded Desktop client file in Downloads.
+#[tauri::command]
+fn find_downloaded_client_file(app: AppHandle) -> Option<String> {
+    let downloads = app.path().download_dir().ok()?;
+    setup::find_client_file(&downloads).map(|path| path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -420,6 +458,10 @@ pub fn run() {
             health_check,
             get_connection_status,
             save_oauth_configuration,
+            open_setup_page,
+            import_oauth_client_json,
+            import_oauth_client_file,
+            find_downloaded_client_file,
             begin_google_connect,
             cancel_google_connect,
             disconnect_google_account
