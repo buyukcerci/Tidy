@@ -2,7 +2,7 @@
 name = "tidy"
 version = "0.1.0"
 description = "A safe Google Drive cleanup desktop app"
-authors = ["you"]
+authors = ["Osman Büyükçerçi"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

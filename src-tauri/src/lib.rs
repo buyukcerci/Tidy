@@ -1229,7 +1229,7 @@ pub fn run() {
         .manage(DriveWorkLock(Mutex::new(())))
         .setup(|app| {
             let data_dir = app.path().app_data_dir().map_err(|error| {
-                std::io::Error::new(std::io::ErrorKind::Other, error.to_string())
+                std::io::Error::other(error.to_string())
             })?;
             database::initialize(&data_dir)?;
             let connection = database::connect(&data_dir)?;
