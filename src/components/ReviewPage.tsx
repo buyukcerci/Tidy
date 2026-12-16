@@ -287,7 +287,7 @@ export function ReviewPage({
     connected && result?.status === "failed" && (result.error_message ?? "").includes("Reconnect");
 
   return (
-    <div className="scan-page review-page">
+    <div className="scan-page review-page has-back-to-top">
       {error ? <Banner kind="error" message={error} /> : null}
 
       {running ? (

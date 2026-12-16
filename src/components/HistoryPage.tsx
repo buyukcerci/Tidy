@@ -236,7 +236,7 @@ export function HistoryPage({
   const busy = running || starting;
 
   return (
-    <div className="scan-page history-page">
+    <div className="scan-page history-page has-back-to-top">
       {error ? <Banner message={error} /> : null}
 
       {running ? (

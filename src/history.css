@@ -196,7 +196,7 @@
   cursor: default;
 }
 
-@container (max-width: 640px) {
+@container (max-width: 560px) {
   .history-row {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:

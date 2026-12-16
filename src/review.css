@@ -232,11 +232,18 @@
   margin-top: 18px;
 }
 
-/* Round back-to-top button that floats just above the selection bar. */
+/* Pages with the back-to-top button keep a right-hand gutter for it, so the
+   button never sits on top of the content. */
+.scan-page.has-back-to-top {
+  padding-right: max(5vw, 74px);
+}
+
+/* Round back-to-top button that floats in that gutter, level with the
+   bottom of the dock (beside the selection bar on the review page). */
 .review-top {
   position: absolute;
-  right: 6px;
-  bottom: calc(100% + 12px);
+  left: calc(100% + 14px);
+  bottom: 8px;
   display: grid;
   place-items: center;
   width: 46px;
