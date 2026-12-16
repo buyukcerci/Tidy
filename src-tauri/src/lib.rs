@@ -275,7 +275,21 @@ fn store_client_credentials(
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
+    refuse_client_change_while_connected(&data_dir)?;
     database::save_oauth_config(&data_dir, client_id, client_secret)
+}
+
+/// A refresh token only works with the client that issued it, so the
+/// client cannot change under a connected account. The window hides the
+/// wizard then, and the commands refuse it too.
+fn refuse_client_change_while_connected(data_dir: &std::path::Path) -> Result<(), String> {
+    if matches!(
+        database::get_account_state(data_dir)?,
+        AccountState::Connected(_)
+    ) {
+        return Err("Disconnect your account before switching Google clients.".to_string());
+    }
+    Ok(())
 }
 
 /// The default client baked in at build time, if any. See build.rs.
@@ -329,12 +343,7 @@ fn use_builtin_oauth_client_blocking(app: &AppHandle) -> Result<(), String> {
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    if matches!(
-        database::get_account_state(&data_dir)?,
-        AccountState::Connected(_)
-    ) {
-        return Err("Disconnect your account before switching Google clients.".to_string());
-    }
+    refuse_client_change_while_connected(&data_dir)?;
     database::clear_oauth_config(&data_dir)
 }
 

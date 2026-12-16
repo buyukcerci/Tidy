@@ -125,7 +125,9 @@ fn sanitize_sentence(message: &str) -> String {
     let mut clean = String::new();
     let mut previous_space = false;
     for character in message.chars() {
-        if character.is_ascii() && !character.is_ascii_control() && character != '"' {
+        // Google can answer in the user's language, so letters such as
+        // "ş" or "ğ" are kept; only control characters and quotes go.
+        if !character.is_control() && character != '"' {
             if character == ' ' {
                 if previous_space {
                     continue;
@@ -294,12 +296,21 @@ fn wait_for_callback(
     cancel: &AtomicBool,
 ) -> Result<CallbackRequest, OAuthError> {
     let deadline = Instant::now() + FLOW_TIMEOUT;
+    // A redirect that does not carry this flow's state (a tab left over
+    // from an earlier attempt, or another local program) is refused but
+    // does not end the sign-in; only the right redirect, a cancel or the
+    // deadline does.
+    let mut refused_wrong_state = false;
     loop {
         if cancel.load(Ordering::SeqCst) {
             return Err(OAuthError::Cancelled);
         }
         if Instant::now() >= deadline {
-            return Err(OAuthError::Timeout);
+            return Err(if refused_wrong_state {
+                OAuthError::InvalidState
+            } else {
+                OAuthError::Timeout
+            });
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -324,24 +335,23 @@ fn wait_for_callback(
                     send_response(&mut stream, "404 Not Found", "Tidy Sign-In", "Not found.");
                     continue;
                 };
-                let page_body = if request.state.as_deref() == Some(flow.state.as_str()) {
-                    send_response(
-                        &mut stream,
-                        "200 OK",
-                        "Tidy Sign-In",
-                        "Sign-in complete. You can close this window and return to Tidy.",
-                    );
-                    request
-                } else {
+                if request.state.as_deref() != Some(flow.state.as_str()) {
                     send_response(
                         &mut stream,
                         "400 Bad Request",
                         "Tidy Sign-In",
                         "This sign-in request could not be verified. Close this window and try again in Tidy.",
                     );
-                    return Err(OAuthError::InvalidState);
-                };
-                return Ok(page_body);
+                    refused_wrong_state = true;
+                    continue;
+                }
+                send_response(
+                    &mut stream,
+                    "200 OK",
+                    "Tidy Sign-In",
+                    "Sign-in complete. You can close this window and return to Tidy.",
+                );
+                return Ok(request);
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
@@ -382,15 +392,28 @@ pub fn run_flow(config: &OauthConfig, cancel: Arc<AtomicBool>) -> Result<FlowRes
     // the freshly issued access token. Claim values are read from a verified
     // transport, and a subject is mandatory, so the persisted account identity
     // cannot be forged by tampering with an unverified ID token.
-    let identity = fetch_identity(&client, &token_response.access_token)?;
+    // If the sign-in cannot be finished, the tokens Google just issued are
+    // handed back rather than left valid with nothing holding them.
+    let identity = match fetch_identity(&client, &token_response.access_token) {
+        Ok(identity) => identity,
+        Err(error) => {
+            let unused = token_response
+                .refresh_token
+                .as_deref()
+                .unwrap_or(&token_response.access_token);
+            let _ = revoke_token(unused);
+            return Err(error);
+        }
+    };
 
-    let refresh_token = token_response.refresh_token.ok_or_else(|| {
-        OAuthError::TokenResponse(TokenEndpointError {
+    let Some(refresh_token) = token_response.refresh_token else {
+        let _ = revoke_token(&token_response.access_token);
+        return Err(OAuthError::TokenResponse(TokenEndpointError {
             status: 200,
             code: None,
             message: "no refresh token returned".to_string(),
-        })
-    })?;
+        }));
+    };
 
     Ok(FlowResult {
         identity,
@@ -722,19 +745,38 @@ mod tests {
     }
 
     #[test]
-    fn callback_wait_rejects_wrong_state() {
+    fn callback_wait_refuses_wrong_state_and_keeps_waiting() {
         let (flow, listener) = test_flow();
         let port = listener.local_addr().unwrap().port();
         let cancel = AtomicBool::new(false);
-        let redirect = send(
+        let forged = send(
             port,
-            &format!("GET {CALLBACK_PATH}?code=ABC&state=forged HTTP/1.1\r\n\r\n"),
+            &format!("GET {CALLBACK_PATH}?code=FORGED&state=forged HTTP/1.1\r\n\r\n"),
         );
-        assert!(matches!(
-            wait_for_callback(&listener, &flow, &cancel),
-            Err(OAuthError::InvalidState)
-        ));
-        redirect.join().unwrap();
+        let state = flow.state.clone();
+        // The real redirect is sent only once the forged one was answered,
+        // which shows the wait went on after refusing it.
+        let real = std::thread::spawn(move || {
+            let forged_reply = forged.join().unwrap();
+            send(
+                port,
+                &format!("GET {CALLBACK_PATH}?code=REAL&state={state} HTTP/1.1\r\n\r\n"),
+            )
+            .join()
+            .unwrap();
+            forged_reply
+        });
+        let request = wait_for_callback(&listener, &flow, &cancel).expect("real redirect");
+        assert_eq!(request.code.as_deref(), Some("REAL"));
+        assert!(real.join().unwrap().starts_with("HTTP/1.1 400"));
+    }
+
+    #[test]
+    fn sanitize_sentence_keeps_non_ascii_letters() {
+        assert_eq!(
+            sanitize_sentence("Erişim reddedildi: ğüşıöç"),
+            "Erişim reddedildi: ğüşıöç"
+        );
     }
 
     #[test]
