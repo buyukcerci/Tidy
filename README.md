@@ -15,11 +15,19 @@ minutes and opens each Google Cloud page for you:
 1. Create a project.
 2. Turn on the Google Drive API.
 3. Set up the consent screen (External audience).
-4. Publish the app so its status reads In production. In Testing, Google
-   signs Tidy out every 7 days.
-5. Create a Desktop app client and download its JSON.
-6. Drop the file into Tidy, choose it, or paste it. Tidy also offers the newest
+4. On the Branding page, add the homepage `https://github.com/buyukcerci/Tidy`,
+   the privacy policy `https://github.com/buyukcerci/Tidy/blob/main/PRIVACY.md`
+   and the authorized domain `github.com`. Google asks for these before the app
+   can be published.
+5. Optionally publish the app so its status reads In production. If you stay
+   in Testing, add yourself as a test user; Google then signs Tidy out every
+   7 days.
+6. Create a Desktop app client and download its JSON.
+7. Drop the file into Tidy, choose it, or paste it. Tidy also offers the newest
    `client_secret*.json` it finds in your Downloads folder.
+
+`docs/` holds the same homepage and privacy policy as a GitHub Pages site, in
+case Google refuses `github.com` as an authorized domain.
 
 At sign-in Google warns that the app is unverified. That is expected for your
 own client: choose Advanced, then Go to Tidy.

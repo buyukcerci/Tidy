@@ -554,7 +554,7 @@
 /* Setup wizard */
 .wizard-steps {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(7, 1fr);
   gap: 6px;
   margin: 0;
   padding: 0 32px 18px;
@@ -657,16 +657,35 @@
 .wizard-link:hover,
 .wizard-text-button:hover { text-decoration: underline; }
 
-.wizard-check {
+.wizard-values {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+.wizard-values div {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f8f9fa;
+}
+
+.wizard-values dt {
+  color: #7a7f84;
+  font-size: 10px;
+}
+
+.wizard-values dd {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 14px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: #fef7e0;
-  color: #5f4b00;
-  font-size: 12px;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 3px 0 0;
+}
+
+.wizard-values code {
+  color: #303134;
+  font-size: 11px;
+  word-break: break-all;
 }
 
 .wizard-found {
@@ -716,6 +735,6 @@
 }
 
 @media (max-width: 640px) {
-  .wizard-steps { grid-template-columns: repeat(3, 1fr); padding: 0 22px 14px; }
+  .wizard-steps { grid-template-columns: repeat(4, 1fr); padding: 0 22px 14px; }
   .wizard-panel { margin: 0 22px; }
 }

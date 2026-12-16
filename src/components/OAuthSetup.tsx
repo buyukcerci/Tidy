@@ -21,6 +21,13 @@ type Step = {
   details: string[];
 };
 
+// Public pages that each user's own consent screen points to. Google asks
+// for a homepage and privacy policy before an app can leave Testing, and
+// their domain has to be listed as an authorized domain.
+const HOMEPAGE_URL = "https://github.com/buyukcerci/Tidy";
+const PRIVACY_URL = "https://github.com/buyukcerci/Tidy/blob/main/PRIVACY.md";
+const AUTHORIZED_DOMAIN = "github.com";
+
 const STEPS: Step[] = [
   {
     title: "Create a project",
@@ -47,19 +54,29 @@ const STEPS: Step[] = [
     linkLabel: "Open consent screen",
     details: [
       "Press Get started if Google asks.",
-      "App name: Tidy. Support email and contact email: your own address.",
-      "Audience: choose External, then agree and press Create.",
+      "App name: Tidy. User support email: your own address.",
+      "Audience: External. Contact email: your own address. Agree and press Create.",
+    ],
+  },
+  {
+    title: "Add app links",
+    short: "Needed before publishing",
+    page: "consent_screen",
+    linkLabel: "Open branding page",
+    details: [
+      "On the Branding page, scroll to App domain and paste the two links below.",
+      "Under Authorized domains, press Add domain and enter the domain below, then press Save.",
     ],
   },
   {
     title: "Publish the app",
-    short: "Stops weekly sign-outs",
+    short: "Optional, stops weekly sign-outs",
     page: "audience",
     linkLabel: "Open audience page",
     details: [
       "Press Publish app and confirm. The status should read In production.",
-      "While the app is in Testing, Google signs Tidy out every 7 days.",
-      "Publishing only keeps your own client signed in. Nobody else can find it.",
+      "If the button stays grey, check that the links from the last step were saved.",
+      "You can skip this. Then add your own address under Test users on the same page, and Google will ask you to sign in to Tidy again every 7 days.",
     ],
   },
   {
@@ -79,8 +96,14 @@ const STEPS: Step[] = [
   },
 ];
 
+const BRANDING_VALUES = [
+  { label: "Application home page", value: HOMEPAGE_URL },
+  { label: "Application privacy policy link", value: PRIVACY_URL },
+  { label: "Authorized domain", value: AUTHORIZED_DOMAIN },
+];
+
 const LAST_STEP = STEPS.length - 1;
-const PUBLISH_STEP = 3;
+const BRANDING_STEP = 3;
 
 function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -88,7 +111,7 @@ function fileName(path: string): string {
 
 export function OAuthSetup({ onSaved, onClose }: Props) {
   const [step, setStep] = useState(0);
-  const [published, setPublished] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -182,7 +205,14 @@ export function OAuthSetup({ onSaved, onClose }: Props) {
     setStep(Math.max(0, Math.min(LAST_STEP, next)));
   }
 
-  const nextBlocked = step === PUBLISH_STEP && !published;
+  async function copyValue(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(value);
+    } catch {
+      setCopied(null);
+    }
+  }
 
   return (
     <div className="modal-backdrop" role="presentation">
@@ -251,15 +281,20 @@ export function OAuthSetup({ onSaved, onClose }: Props) {
             </button>
           ) : null}
 
-          {step === PUBLISH_STEP ? (
-            <label className="wizard-check">
-              <input
-                type="checkbox"
-                checked={published}
-                onChange={(event) => setPublished(event.target.checked)}
-              />
-              <span>The status reads In production</span>
-            </label>
+          {step === BRANDING_STEP ? (
+            <dl className="wizard-values">
+              {BRANDING_VALUES.map((item) => (
+                <div key={item.label}>
+                  <dt>{item.label}</dt>
+                  <dd>
+                    <code>{item.value}</code>
+                    <button className="wizard-text-button" type="button" onClick={() => copyValue(item.value)}>
+                      {copied === item.value ? "Copied" : "Copy"}
+                    </button>
+                  </dd>
+                </div>
+              ))}
+            </dl>
           ) : null}
 
           {onFileStep ? (
@@ -360,7 +395,6 @@ export function OAuthSetup({ onSaved, onClose }: Props) {
               className="modal-primary-action"
               type="button"
               onClick={() => goTo(step + 1)}
-              disabled={nextBlocked}
             >
               Next
             </button>
