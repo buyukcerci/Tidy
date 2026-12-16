@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine;
 use getrandom::fill as fill_random;
 use reqwest::blocking::{Client, Response};
@@ -20,6 +20,7 @@ const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 const CALLBACK_PATH: &str = "/oauth/callback";
 const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub const REQUESTED_SCOPES: &[&str] = &[
     "openid",
@@ -146,8 +147,10 @@ fn pkce_challenge(verifier: &str) -> String {
 }
 
 fn generate_state() -> Result<String, OAuthError> {
+    // URL-safe, so the value survives the round trip through the browser
+    // without depending on how '+', '/' and '=' get escaped.
     let bytes = next_random_bytes::<32>()?;
-    Ok(BASE64_STD.encode(bytes))
+    Ok(BASE64_URL.encode(bytes))
 }
 
 fn encode_query(parameters: &[(&str, String)]) -> String {
@@ -228,7 +231,9 @@ fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
-fn parse_callback_request(buffer: &[u8]) -> CallbackRequest {
+/// Returns `None` when the request is not for the callback path, for example a
+/// browser asking for /favicon.ico.
+fn parse_callback_request(buffer: &[u8]) -> Option<CallbackRequest> {
     let first_line = String::from_utf8_lossy(
         &buffer[..buffer
             .iter()
@@ -240,21 +245,13 @@ fn parse_callback_request(buffer: &[u8]) -> CallbackRequest {
     let target = first_line.split_whitespace().nth(1).unwrap_or("/");
     let parsed = url::Url::parse(&format!("http://127.0.0.1{target}"))
         .ok()
-        .filter(|parsed| parsed.path() == CALLBACK_PATH);
-    if let Some(parsed) = parsed {
-        let parameters: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
-        CallbackRequest {
-            state: get_param(&parameters, "state"),
-            code: get_param(&parameters, "code"),
-            error: get_param(&parameters, "error"),
-        }
-    } else {
-        CallbackRequest {
-            state: None,
-            code: None,
-            error: None,
-        }
-    }
+        .filter(|parsed| parsed.path() == CALLBACK_PATH)?;
+    let parameters: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+    Some(CallbackRequest {
+        state: get_param(&parameters, "state"),
+        code: get_param(&parameters, "code"),
+        error: get_param(&parameters, "error"),
+    })
 }
 
 fn get_param(parameters: &[(String, String)], key: &str) -> Option<String> {
@@ -294,8 +291,27 @@ fn wait_for_callback(
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
-                let buffer = read_http_request(&mut stream).map_err(OAuthError::Listener)?;
-                let request = parse_callback_request(&buffer);
+                // On macOS and Windows an accepted socket inherits the
+                // listener's non-blocking mode, which made the first read
+                // fail with WouldBlock. Block with a timeout instead, so a
+                // client that connects and sends nothing cannot hold the flow
+                // past its deadline or a cancel.
+                if stream.set_nonblocking(false).is_err()
+                    || stream
+                        .set_read_timeout(Some(CALLBACK_READ_TIMEOUT))
+                        .is_err()
+                {
+                    continue;
+                }
+                let Ok(buffer) = read_http_request(&mut stream) else {
+                    continue;
+                };
+                let Some(request) = parse_callback_request(&buffer) else {
+                    // Not the redirect (a favicon or another local request):
+                    // answer it and keep waiting.
+                    send_response(&mut stream, "404 Not Found", "Tidy Sign-In", "Not found.");
+                    continue;
+                };
                 let page_body = if request.state.as_deref() == Some(flow.state.as_str()) {
                     send_response(
                         &mut stream,
@@ -545,7 +561,12 @@ mod tests {
     #[test]
     fn state_has_enough_entropy() {
         let state = generate_state().expect("state should generate");
-        assert_eq!(state.len(), 44);
+        assert_eq!(state.len(), 43);
+        assert!(state
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric()
+                || character == '-'
+                || character == '_'));
         assert_ne!(state, generate_state().expect("state should generate"));
     }
 
@@ -617,7 +638,7 @@ mod tests {
     fn callback_parsing_extracts_code_and_state() {
         let buffer =
             b"GET /oauth/callback?code=ABC123&state=XYZ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-        let request = parse_callback_request(buffer);
+        let request = parse_callback_request(buffer).expect("callback path");
         assert_eq!(request.code.as_deref(), Some("ABC123"));
         assert_eq!(request.state.as_deref(), Some("XYZ"));
         assert_eq!(request.error, None);
@@ -626,7 +647,7 @@ mod tests {
     #[test]
     fn callback_parsing_extracts_error() {
         let buffer = b"GET /oauth/callback?error=access_denied&state=XYZ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-        let request = parse_callback_request(buffer);
+        let request = parse_callback_request(buffer).expect("callback path");
         assert_eq!(request.error.as_deref(), Some("access_denied"));
         assert_eq!(request.code, None);
     }
@@ -634,9 +655,71 @@ mod tests {
     #[test]
     fn callback_parsing_rejects_wrong_path() {
         let buffer = b"GET /other?code=ABC HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-        let request = parse_callback_request(buffer);
-        assert_eq!(request.code, None);
-        assert_eq!(request.state, None);
+        assert!(parse_callback_request(buffer).is_none());
+    }
+
+    fn test_flow() -> (PendingFlow, TcpListener) {
+        PendingFlow::start().expect("flow should start")
+    }
+
+    fn send(port: u16, request: &str) -> std::thread::JoinHandle<String> {
+        let request = request.to_string();
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("should connect");
+            stream.write_all(request.as_bytes()).expect("should write");
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            response
+        })
+    }
+
+    #[test]
+    fn callback_wait_ignores_stray_requests_and_accepts_the_redirect() {
+        let (flow, listener) = test_flow();
+        let port = listener.local_addr().unwrap().port();
+        let cancel = AtomicBool::new(false);
+
+        let favicon = send(port, "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        // A client that connects and never sends anything must not block.
+        let _idle = TcpStream::connect(("127.0.0.1", port)).expect("should connect");
+        let redirect = send(
+            port,
+            &format!(
+                "GET {CALLBACK_PATH}?code=ABC&state={} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                flow.state
+            ),
+        );
+
+        let request = wait_for_callback(&listener, &flow, &cancel).expect("redirect accepted");
+        assert_eq!(request.code.as_deref(), Some("ABC"));
+        assert!(favicon.join().unwrap().starts_with("HTTP/1.1 404"));
+        assert!(redirect.join().unwrap().starts_with("HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn callback_wait_rejects_wrong_state() {
+        let (flow, listener) = test_flow();
+        let port = listener.local_addr().unwrap().port();
+        let cancel = AtomicBool::new(false);
+        let redirect = send(
+            port,
+            &format!("GET {CALLBACK_PATH}?code=ABC&state=forged HTTP/1.1\r\n\r\n"),
+        );
+        assert!(matches!(
+            wait_for_callback(&listener, &flow, &cancel),
+            Err(OAuthError::InvalidState)
+        ));
+        redirect.join().unwrap();
+    }
+
+    #[test]
+    fn callback_wait_stops_on_cancel() {
+        let (flow, listener) = test_flow();
+        let cancel = AtomicBool::new(true);
+        assert!(matches!(
+            wait_for_callback(&listener, &flow, &cancel),
+            Err(OAuthError::Cancelled)
+        ));
     }
 
     #[test]
