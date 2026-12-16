@@ -22,12 +22,20 @@ const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub const REQUESTED_SCOPES: &[&str] = &[
-    "openid",
-    "email",
-    "profile",
-    "https://www.googleapis.com/auth/drive",
-];
+pub const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
+
+pub const REQUESTED_SCOPES: &[&str] = &["openid", "email", "profile", DRIVE_SCOPE];
+
+/// Google's consent page lets people untick single permissions, so a
+/// successful sign-in can still come back without Drive access.
+pub fn grants_drive_access(granted: Option<&str>) -> bool {
+    match granted {
+        // Google always reports the granted scopes; if it ever does not,
+        // the scan's own error explains the problem instead.
+        None => true,
+        Some(scopes) => scopes.split_whitespace().any(|scope| scope == DRIVE_SCOPE),
+    }
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OauthConfig {
@@ -75,6 +83,7 @@ pub enum OAuthError {
     InvalidState,
     Denied(String),
     MissingCode,
+    MissingDriveAccess,
     Http(String),
     TokenResponse(TokenEndpointError),
     Identity(String),
@@ -95,6 +104,9 @@ impl std::fmt::Display for OAuthError {
             Self::MissingCode => {
                 "sign-in response did not include an authorization code".to_string()
             }
+            Self::MissingDriveAccess => "Google didn't give Tidy access to your Drive. Connect \
+                again and tick the Google Drive box on Google's page."
+                .to_string(),
             Self::Http(error) => format!("could not contact Google (HTTP {error})"),
             Self::TokenResponse(error) => {
                 format!("Google rejected the sign-in response: {}", error.message)
@@ -355,6 +367,17 @@ pub fn run_flow(config: &OauthConfig, cancel: Arc<AtomicBool>) -> Result<FlowRes
     let client = http_client();
     let token_response = exchange_authorization_code(&client, config, &flow, &authorization_code)?;
 
+    if !grants_drive_access(token_response.scope.as_deref()) {
+        // Nothing can be done with this sign-in, so it is handed back to
+        // Google instead of being kept.
+        let unused = token_response
+            .refresh_token
+            .as_deref()
+            .unwrap_or(&token_response.access_token);
+        let _ = revoke_token(unused);
+        return Err(OAuthError::MissingDriveAccess);
+    }
+
     // Resolve the account identity through Google's HTTPS userinfo endpoint using
     // the freshly issued access token. Claim values are read from a verified
     // transport, and a subject is mandatory, so the persisted account identity
@@ -389,6 +412,8 @@ struct TokenResponse {
     refresh_token: Option<String>,
     #[serde(default)]
     expires_in: Option<u64>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 fn validate_token_response(response: Response) -> Result<TokenResponse, OAuthError> {
@@ -734,6 +759,19 @@ mod tests {
     fn sanitize_sentence_is_bounded() {
         let long = "x".repeat(10_000);
         assert!(sanitize_sentence(&long).len() <= 240);
+    }
+
+    #[test]
+    fn sign_in_without_drive_box_is_caught() {
+        let full = "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/drive";
+        assert!(grants_drive_access(Some(full)));
+        let unticked = "openid https://www.googleapis.com/auth/userinfo.email";
+        assert!(!grants_drive_access(Some(unticked)));
+        // A narrower Drive scope is not enough for the scan.
+        assert!(!grants_drive_access(Some(
+            "openid https://www.googleapis.com/auth/drive.file"
+        )));
+        assert!(grants_drive_access(None));
     }
 
     #[test]

@@ -247,6 +247,8 @@ function App() {
             connected={status?.state === "connected"}
             icon={<NavIcon name="Scan" />}
             onScanEnded={refreshConnection}
+            onReconnect={connection.connect}
+            reconnecting={connection.connecting}
           />
         ) : (
           <div className="empty-page">

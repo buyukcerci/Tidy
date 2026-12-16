@@ -76,6 +76,9 @@ pub enum DriveError {
     Malformed(String),
     /// Tidy has no usable sign-in for this account.
     SignIn(String),
+    /// The sign-in works but was given without Drive access, usually because
+    /// the Google Drive box was left unticked on Google's consent page.
+    MissingScope,
 }
 
 impl std::fmt::Display for DriveError {
@@ -93,6 +96,10 @@ impl std::fmt::Display for DriveError {
                 )
             }
             Self::SignIn(message) => formatter.write_str(message),
+            Self::MissingScope => formatter.write_str(
+                "Tidy doesn't have permission to read your Drive. Reconnect your Google \
+                 account and tick the Google Drive box on Google's page.",
+            ),
         }
     }
 }
@@ -247,6 +254,10 @@ pub fn classify_error(status: u16, body: &str) -> DriveError {
         .filter(|message| !message.is_empty())
         .unwrap_or_else(|| format!("HTTP {status}"));
 
+    let missing_scope = reasons
+        .iter()
+        .any(|reason| reason == "insufficientPermissions")
+        || message.contains("insufficient authentication scopes");
     let rate_limited = reasons.iter().any(|reason| {
         matches!(
             reason.as_str(),
@@ -258,6 +269,7 @@ pub fn classify_error(status: u16, body: &str) -> DriveError {
         401 => DriveError::Unauthorized,
         429 | 500 | 502 | 503 | 504 => DriveError::Retryable { status, message },
         403 if rate_limited => DriveError::Retryable { status, message },
+        403 if missing_scope => DriveError::MissingScope,
         _ => DriveError::Fatal { status, message },
     }
 }
@@ -430,6 +442,16 @@ mod tests {
             classify_error(404, "not json"),
             DriveError::Fatal { .. }
         ));
+    }
+
+    #[test]
+    fn missing_drive_permission_has_its_own_error() {
+        let body = r#"{"error": {"code": 403,
+            "message": "Request had insufficient authentication scopes.",
+            "errors": [{"message": "Insufficient Permission", "reason": "insufficientPermissions"}],
+            "status": "PERMISSION_DENIED"}}"#;
+        assert_eq!(classify_error(403, body), DriveError::MissingScope);
+        assert!(DriveError::MissingScope.to_string().contains("Reconnect"));
     }
 
     #[test]

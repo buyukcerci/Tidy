@@ -18,14 +18,30 @@ const POLL_MS = 700;
 
 type ListName = "duplicates" | "large" | "unused";
 
+/** True when Google refused the scan because the sign-in has no Drive permission. */
+function needsDrivePermission(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return (
+    message.includes("permission to read your Drive") ||
+    message.includes("insufficient authentication scopes")
+  );
+}
+
+const DRIVE_PERMISSION_HELP =
+  "Your Google sign-in doesn't let Tidy read your Drive. This usually happens when the Google Drive box is left unticked on Google's page. Reconnect and leave that box ticked.";
+
 export function ScanPage({
   connected,
   icon,
   onScanEnded,
+  onReconnect,
+  reconnecting,
 }: {
   connected: boolean;
   icon: ReactNode;
   onScanEnded: () => void;
+  onReconnect: () => void;
+  reconnecting: boolean;
 }) {
   const [progress, setProgress] = useState<ScanProgressView | null>(null);
   const [summary, setSummary] = useState<ScanSummary | null>(null);
@@ -35,6 +51,10 @@ export function ScanPage({
   const [cancelling, setCancelling] = useState(false);
   const [list, setList] = useState<ListName>("duplicates");
   const wasRunning = useRef(false);
+  const wasReconnecting = useRef(false);
+  // After a reconnect, the old permission failure no longer applies, so the
+  // page offers a fresh scan instead of another reconnect.
+  const [reconnectedAfter, setReconnectedAfter] = useState<number | null>(null);
 
   const loadSummary = useCallback(async () => {
     try {
@@ -78,6 +98,13 @@ export function ScanPage({
     return undefined;
   }, [running, loadProgress, loadSummary, onScanEnded]);
 
+  useEffect(() => {
+    if (wasReconnecting.current && !reconnecting && connected) {
+      setReconnectedAfter(progress?.latest?.id ?? null);
+    }
+    wasReconnecting.current = reconnecting;
+  }, [reconnecting, connected, progress]);
+
   async function start() {
     setError(null);
     setStarting(true);
@@ -117,18 +144,46 @@ export function ScanPage({
     return <div className="scan-page" aria-busy="true" />;
   }
 
+  const failedRun = failedWithoutResults ?? lastTryNote;
+  const permissionProblem =
+    failedRun !== null &&
+    failedRun.id !== reconnectedAfter &&
+    needsDrivePermission(failedRun.error_message);
+  const reconnectButton = (
+    <button
+      className="primary-action scan-start"
+      type="button"
+      onClick={onReconnect}
+      disabled={reconnecting}
+    >
+      {reconnecting ? "Waiting for Google…" : "Reconnect Google account"} <span>→</span>
+    </button>
+  );
+
   if (!summary && !running) {
     return (
       <div className="empty-page">
         {error ? <ErrorNote message={error} /> : null}
         <section className="empty-state">
           <span className="empty-icon" aria-hidden="true">{icon}</span>
-          <h1>{failedWithoutResults ? "The scan stopped" : "No scans yet"}</h1>
+          <h1>
+            {permissionProblem
+              ? "Tidy can't read your Drive yet"
+              : failedWithoutResults
+                ? "The scan stopped"
+                : "No scans yet"}
+          </h1>
           <p>
-            {failedWithoutResults?.error_message ??
-              "Scan your Drive's file details to find duplicates, large files and files you no longer open."}
+            {permissionProblem
+              ? DRIVE_PERMISSION_HELP
+              : failedWithoutResults && failedWithoutResults.id === reconnectedAfter
+                ? "You reconnected your Google account. Try the scan again."
+                : (failedWithoutResults?.error_message ??
+                "Scan your Drive's file details to find duplicates, large files and files you no longer open.")}
           </p>
-          {connected ? (
+          {connected && permissionProblem ? (
+            reconnectButton
+          ) : connected ? (
             <button className="primary-action scan-start" type="button" onClick={start} disabled={starting}>
               {starting ? "Starting…" : failedWithoutResults ? "Try again" : "Start scan"} <span>→</span>
             </button>
@@ -168,9 +223,16 @@ export function ScanPage({
           <span>
             {lastTryNote.status === "cancelled"
               ? "The last scan was cancelled."
-              : `The last scan stopped: ${lastTryNote.error_message ?? "unknown error"}`}{" "}
+              : permissionProblem
+                ? `The last scan stopped. ${DRIVE_PERMISSION_HELP}`
+                : `The last scan stopped: ${lastTryNote.error_message ?? "unknown error"}`}{" "}
             These results are from {formatDate(summary?.scan.finished_at)}.
           </span>
+          {permissionProblem && connected ? (
+            <button className="link-button" type="button" onClick={onReconnect} disabled={reconnecting}>
+              {reconnecting ? "Waiting for Google…" : "Reconnect"}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
