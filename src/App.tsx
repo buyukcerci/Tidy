@@ -218,7 +218,6 @@ function App() {
             authMessage={status?.auth_message ?? null}
             controls={{
               connecting: connection.connecting,
-              connectError: connection.connectError,
               disconnecting: connection.disconnecting,
               connect: connection.connect,
               cancelConnect: connection.cancelConnect,
@@ -235,6 +234,15 @@ function App() {
               <div className="notice-banner" role="status">
                 <span>{notice}</span>
                 <button type="button" onClick={() => setNotice(null)}>
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
+
+            {connection.actionError ? (
+              <div className="notice-banner" role="alert">
+                <span>{connection.actionError}</span>
+                <button type="button" onClick={connection.dismissActionError}>
                   Dismiss
                 </button>
               </div>

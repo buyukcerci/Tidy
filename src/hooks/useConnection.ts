@@ -14,7 +14,9 @@ export function useConnection() {
   const [status, setStatus] = useState<ConnectionStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
-  const [connectError, setConnectError] = useState<string | null>(null);
+  // The last sign-in or disconnect that failed. Shown in a banner whatever
+  // state the account is in, so a failed Reconnect is never silent.
+  const [actionError, setActionError] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const cancelledRef = useRef(false);
 
@@ -44,13 +46,13 @@ export function useConnection() {
 
   const connect = useCallback(async () => {
     cancelledRef.current = false;
-    setConnectError(null);
+    setActionError(null);
     setConnecting(true);
     try {
       await beginGoogleConnect();
     } catch (error) {
       if (!cancelledRef.current) {
-        setConnectError(String(error));
+        setActionError(String(error));
       }
     } finally {
       setConnecting(false);
@@ -65,11 +67,16 @@ export function useConnection() {
 
   const disconnect = useCallback(
     async (eraseLocalData: boolean): Promise<DisconnectOutcome | null> => {
+      setActionError(null);
       setDisconnecting(true);
       try {
         const outcome = await disconnectGoogleAccount(eraseLocalData);
         await refresh();
         return outcome;
+      } catch (error) {
+        setActionError(String(error));
+        await refresh();
+        return null;
       } finally {
         setDisconnecting(false);
       }
@@ -77,11 +84,14 @@ export function useConnection() {
     [refresh]
   );
 
+  const dismissActionError = useCallback(() => setActionError(null), []);
+
   return {
     status,
     statusError,
     connecting,
-    connectError,
+    actionError,
+    dismissActionError,
     disconnecting,
     refresh,
     connect,

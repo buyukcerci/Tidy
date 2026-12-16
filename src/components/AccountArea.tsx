@@ -3,7 +3,6 @@ import type { AuthenticationStatus, DisconnectOutcome } from "../lib/oauth";
 
 type ConnectionControls = {
   connecting: boolean;
-  connectError: string | null;
   disconnecting: boolean;
   connect: () => void;
   cancelConnect: () => void;
@@ -110,18 +109,12 @@ export function AccountArea({
     );
   }
 
+  // A failed sign-in is shown in the banner above the page, so the button
+  // stays here to try again.
   return (
-    <>
-      {controls.connectError ? (
-        <span className="account-state account-state-error" role="alert">
-          {controls.connectError}
-        </span>
-      ) : (
-        <button className="account-state account-state-action" type="button" onClick={controls.connect}>
-          Connect Google Drive
-        </button>
-      )}
-    </>
+    <button className="account-state account-state-action" type="button" onClick={controls.connect}>
+      Connect Google Drive
+    </button>
   );
 }
 

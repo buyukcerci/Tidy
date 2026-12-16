@@ -41,14 +41,6 @@
   box-shadow: 0 0 0 4px rgb(249 171 0 / 12%);
 }
 
-.account-state-error {
-  max-width: min(420px, 46vw);
-  border-color: #f1aaa6;
-  background: #fff4f3;
-  color: #b3261e;
-  white-space: normal;
-}
-
 .account-state-account {
   display: inline-flex;
   align-items: center;
