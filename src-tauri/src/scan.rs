@@ -19,13 +19,17 @@ pub const UNUSED_AFTER: &str = "-1 year";
 /// How many entries each list in the summary shows.
 const TOP_LIMIT: i64 = 50;
 
-/// Where the scan reads Drive from. The live one calls the Drive API; tests
-/// use a fake.
-pub trait ScanSource {
-    fn storage_quota(&mut self) -> Result<StorageQuota, DriveError>;
-    fn list_files(&mut self, page_token: Option<&str>) -> Result<FilePage, DriveError>;
+/// Anything that talks to Drive with the user's sign-in.
+pub trait RefreshAuth {
     /// Gets a fresh access token after Google rejected the current one.
     fn refresh_auth(&mut self) -> Result<(), String>;
+}
+
+/// Where the scan reads Drive from. The live one calls the Drive API; tests
+/// use a fake.
+pub trait ScanSource: RefreshAuth {
+    fn storage_quota(&mut self) -> Result<StorageQuota, DriveError>;
+    fn list_files(&mut self, page_token: Option<&str>) -> Result<FilePage, DriveError>;
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -67,7 +71,7 @@ impl From<rusqlite::Error> for ScanError {
     }
 }
 
-enum Interrupted<T> {
+pub(crate) enum Interrupted<T> {
     Done(T),
     Cancelled,
 }
@@ -83,7 +87,7 @@ pub fn interruptible_sleep(duration: Duration, cancel: &AtomicBool) {
     }
 }
 
-fn jitter() -> u64 {
+pub(crate) fn jitter() -> u64 {
     let mut bytes = [0u8; 2];
     let _ = getrandom::fill(&mut bytes);
     u64::from(u16::from_le_bytes(bytes)) % 1000
@@ -91,10 +95,10 @@ fn jitter() -> u64 {
 
 /// Runs one Drive request, retrying rate limits and temporary errors with
 /// growing waits, and refreshing the sign-in once if Google rejects it.
-fn with_retries<S: ScanSource, T>(
+pub(crate) fn with_retries<S: RefreshAuth, T>(
     source: &mut S,
     cancel: &AtomicBool,
-    progress: &Mutex<Option<LiveProgress>>,
+    on_wait: &dyn Fn(Option<u64>),
     sleep: &dyn Fn(Duration, &AtomicBool),
     mut request: impl FnMut(&mut S) -> Result<T, DriveError>,
 ) -> Result<Interrupted<T>, ScanError> {
@@ -106,7 +110,7 @@ fn with_retries<S: ScanSource, T>(
         }
         match request(source) {
             Ok(value) => {
-                set_waiting(progress, None);
+                on_wait(None);
                 return Ok(Interrupted::Done(value));
             }
             Err(DriveError::Unauthorized) if !refreshed => {
@@ -121,7 +125,7 @@ fn with_retries<S: ScanSource, T>(
             }
             Err(DriveError::Retryable { .. } | DriveError::Network(_)) if attempt < MAX_RETRIES => {
                 let delay = backoff_delay(attempt, jitter());
-                set_waiting(progress, Some(delay.as_secs().max(1)));
+                on_wait(Some(delay.as_secs().max(1)));
                 sleep(delay, cancel);
                 attempt += 1;
             }
@@ -184,7 +188,8 @@ fn scan_pages<S: ScanSource>(
     progress: &Mutex<Option<LiveProgress>>,
     sleep: &dyn Fn(Duration, &AtomicBool),
 ) -> Result<Option<i64>, ScanError> {
-    let quota = match with_retries(source, cancel, progress, sleep, |source| {
+    let on_wait = |seconds| set_waiting(progress, seconds);
+    let quota = match with_retries(source, cancel, &on_wait, sleep, |source| {
         source.storage_quota()
     })? {
         Interrupted::Done(quota) => quota,
@@ -197,7 +202,7 @@ fn scan_pages<S: ScanSource>(
     let mut pages = 0i64;
     loop {
         let token = page_token.clone();
-        let page = match with_retries(source, cancel, progress, sleep, |source| {
+        let page = match with_retries(source, cancel, &on_wait, sleep, |source| {
             source.list_files(token.as_deref())
         })? {
             Interrupted::Done(page) => page,
@@ -392,6 +397,9 @@ pub struct FileItem {
     pub folder: Option<String>,
     pub modified_time: Option<String>,
     pub last_used: Option<String>,
+    pub created_time: Option<String>,
+    /// Shared with other people, who lose access if it goes to the trash.
+    pub shared: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -458,14 +466,16 @@ pub fn latest_run(connection: &Connection) -> Result<Option<ScanRunInfo>, ScanEr
 
 // The folder a file sits in, by name. Files directly in My Drive have a parent
 // that the list does not return, so they show no folder.
-const FILE_ITEM_COLUMNS: &str = "f.id, f.name, f.mime_type, COALESCE(f.quota_bytes, f.size, 0),
+pub(crate) const FILE_ITEM_COLUMNS: &str =
+    "f.id, f.name, f.mime_type, COALESCE(f.quota_bytes, f.size, 0),
     (SELECT parent.name FROM file_parents p
        JOIN files parent ON parent.scan_id = p.scan_id AND parent.id = p.parent_id
       WHERE p.scan_id = f.scan_id AND p.file_id = f.id LIMIT 1),
     f.modified_time,
-    NULLIF(MAX(COALESCE(f.viewed_by_me_time, ''), COALESCE(f.modified_time, '')), '')";
+    NULLIF(MAX(COALESCE(f.viewed_by_me_time, ''), COALESCE(f.modified_time, '')), ''),
+    f.created_time, f.shared";
 
-fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileItem> {
+pub(crate) fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileItem> {
     Ok(FileItem {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -474,6 +484,8 @@ fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileItem> {
         folder: row.get(4)?,
         modified_time: row.get(5)?,
         last_used: row.get(6)?,
+        created_time: row.get(7)?,
+        shared: row.get(8)?,
     })
 }
 
@@ -482,6 +494,7 @@ fn file_group(
     scan_id: i64,
     condition: &str,
     extra: &[&dyn rusqlite::ToSql],
+    limit: i64,
 ) -> Result<FileGroup, ScanError> {
     let mut parameters: Vec<&dyn rusqlite::ToSql> = vec![&scan_id];
     parameters.extend_from_slice(extra);
@@ -496,7 +509,7 @@ fn file_group(
     let top = connection
         .prepare(&format!(
             "SELECT {FILE_ITEM_COLUMNS} FROM files f WHERE f.scan_id = ?1 AND {condition}
-             ORDER BY COALESCE(f.quota_bytes, f.size, 0) DESC, f.name LIMIT {TOP_LIMIT}"
+             ORDER BY COALESCE(f.quota_bytes, f.size, 0) DESC, f.name LIMIT {limit}"
         ))?
         .query_map(parameters.as_slice(), read_item)?
         .collect::<Result<Vec<_>, _>>()?;
@@ -548,6 +561,57 @@ fn duplicates(connection: &Connection, scan_id: i64) -> Result<Duplicates, ScanE
     })
 }
 
+/// Files at or over the large-file size. Folders are never listed.
+pub(crate) fn large_files(
+    connection: &Connection,
+    scan_id: i64,
+    limit: i64,
+) -> Result<FileGroup, ScanError> {
+    file_group(
+        connection,
+        scan_id,
+        "f.mime_type <> ?2 AND COALESCE(f.quota_bytes, f.size, 0) >= ?3",
+        &[&crate::drive::FOLDER_MIME_TYPE, &LARGE_FILE_BYTES],
+        limit,
+    )
+}
+
+/// Files not opened by the user and not changed for a year. Files with no
+/// dates at all are left out rather than guessed at.
+pub(crate) fn unused_files(
+    connection: &Connection,
+    scan_id: i64,
+    now: &str,
+    limit: i64,
+) -> Result<FileGroup, ScanError> {
+    file_group(
+        connection,
+        scan_id,
+        &format!(
+            "f.mime_type <> ?2
+             AND julianday(NULLIF(MAX(COALESCE(f.viewed_by_me_time, ''),
+                                      COALESCE(f.modified_time, '')), ''))
+                 < julianday(?3, '{UNUSED_AFTER}')"
+        ),
+        &[&crate::drive::FOLDER_MIME_TYPE, &now],
+        limit,
+    )
+}
+
+/// The newest completed scan, whose results the pages show.
+pub(crate) fn latest_completed(connection: &Connection) -> Result<Option<ScanRunInfo>, ScanError> {
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT {RUN_COLUMNS} FROM scan_runs WHERE status = 'completed'
+                 ORDER BY id DESC LIMIT 1"
+            ),
+            [],
+            read_run,
+        )
+        .optional()?)
+}
+
 /// Sums up the newest completed scan. `now` is an SQLite time value such as
 /// 'now'; tests pass a fixed date.
 pub fn summary(connection: &Connection, now: &str) -> Result<Option<ScanSummary>, ScanError> {
@@ -590,25 +654,8 @@ pub fn summary(connection: &Connection, now: &str) -> Result<Option<ScanSummary>
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
 
-    let large = file_group(
-        connection,
-        scan_id,
-        "f.mime_type <> ?2 AND COALESCE(f.quota_bytes, f.size, 0) >= ?3",
-        &[&folder, &LARGE_FILE_BYTES],
-    )?;
-    // Not opened by the user and not changed for a year. Files with no
-    // dates at all are left out rather than guessed at.
-    let unused = file_group(
-        connection,
-        scan_id,
-        &format!(
-            "f.mime_type <> ?2
-             AND julianday(NULLIF(MAX(COALESCE(f.viewed_by_me_time, ''),
-                                      COALESCE(f.modified_time, '')), ''))
-                 < julianday(?3, '{UNUSED_AFTER}')"
-        ),
-        &[&folder, &now],
-    )?;
+    let large = large_files(connection, scan_id, TOP_LIMIT)?;
+    let unused = unused_files(connection, scan_id, now, TOP_LIMIT)?;
 
     Ok(Some(ScanSummary {
         scan,
@@ -708,6 +755,9 @@ mod tests {
             }
             self.pages.remove(0)
         }
+    }
+
+    impl RefreshAuth for FakeSource {
         fn refresh_auth(&mut self) -> Result<(), String> {
             self.refreshes += 1;
             Ok(())

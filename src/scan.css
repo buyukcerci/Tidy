@@ -107,8 +107,11 @@
   line-height: 1.5;
 }
 
-.scan-head .secondary-action {
+.scan-head-actions {
+  display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 9px;
 }
 
 .scan-cards {
@@ -310,7 +313,7 @@
     display: block;
   }
 
-  .scan-head .secondary-action {
+  .scan-head-actions {
     margin-top: 14px;
   }
 

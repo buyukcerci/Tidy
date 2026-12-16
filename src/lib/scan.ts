@@ -32,6 +32,9 @@ export type FileItem = {
   folder: string | null;
   modified_time: string | null;
   last_used: string | null;
+  created_time: string | null;
+  /** Shared with other people, who lose access if it goes to the trash. */
+  shared: boolean;
 };
 
 export type FileGroup = {

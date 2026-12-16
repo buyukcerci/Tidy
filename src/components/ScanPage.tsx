@@ -36,12 +36,14 @@ export function ScanPage({
   onScanEnded,
   onReconnect,
   reconnecting,
+  onOpenReview,
 }: {
   connected: boolean;
   icon: ReactNode;
   onScanEnded: () => void;
   onReconnect: () => void;
   reconnecting: boolean;
+  onOpenReview: () => void;
 }) {
   const [progress, setProgress] = useState<ScanProgressView | null>(null);
   const [summary, setSummary] = useState<ScanSummary | null>(null);
@@ -246,6 +248,7 @@ export function ScanPage({
           onList={setList}
           onScan={start}
           onOpen={open}
+          onOpenReview={onOpenReview}
         />
       ) : null}
     </div>
@@ -269,6 +272,7 @@ function Results({
   onList,
   onScan,
   onOpen,
+  onOpenReview,
 }: {
   summary: ScanSummary;
   running: boolean;
@@ -278,8 +282,10 @@ function Results({
   onList: (name: ListName) => void;
   onScan: () => void;
   onOpen: (fileId: string) => void;
+  onOpenReview: () => void;
 }) {
   const { storage, duplicates, large, unused } = summary;
+  const hasSuggestions = duplicates.sets > 0 || large.count > 0 || unused.count > 0;
   const usedShare =
     storage.limit && storage.usage != null ? Math.min(100, (storage.usage / storage.limit) * 100) : null;
 
@@ -317,11 +323,18 @@ function Results({
             Slides. Only files you own are counted.
           </p>
         </div>
-        {connected && !running ? (
-          <button className="secondary-action" type="button" onClick={onScan} disabled={starting}>
-            {starting ? "Starting…" : "Scan again"}
-          </button>
-        ) : null}
+        <div className="scan-head-actions">
+          {connected && !running ? (
+            <button className="secondary-action" type="button" onClick={onScan} disabled={starting}>
+              {starting ? "Starting…" : "Scan again"}
+            </button>
+          ) : null}
+          {hasSuggestions && !running ? (
+            <button className="modal-primary-action" type="button" onClick={onOpenReview}>
+              Review and clean up
+            </button>
+          ) : null}
+        </div>
       </section>
 
       <section className="scan-cards">
@@ -374,8 +387,9 @@ function Results({
       </section>
 
       <p className="scan-footnote">
-        Google Docs, Sheets and Slides have no checksum, so they are not checked for copies. Tidy only read file
-        details; nothing in your Drive changed. Clicking a file opens it in Drive.
+        Google Docs, Sheets and Slides have no checksum, so they are not checked for copies. The scan only read file
+        details; nothing in your Drive changed. Clicking a file opens it in Drive. To clean up, pick files in the
+        review queue.
       </p>
     </div>
   );

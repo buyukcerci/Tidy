@@ -1,8 +1,10 @@
-//! Read-only Google Drive API calls used by the scan.
+//! Google Drive API calls.
 //!
-//! Only GET requests for file details (metadata) and storage usage are made
-//! here. Nothing in this module can create, change, move or delete anything in
-//! Drive, and file contents are never downloaded.
+//! The scan only makes GET requests for file details (metadata) and storage
+//! usage. The one change Tidy can make is `trash_file`, which moves a single
+//! file to Drive's trash, where Google keeps it for 30 days and it can be
+//! restored. Nothing here deletes a file for good, empties the trash, or
+//! downloads file contents.
 
 use std::time::Duration;
 
@@ -19,6 +21,10 @@ const PAGE_SIZE: &str = "1000";
 const FILES_QUERY: &str = "trashed = false and 'me' in owners";
 const FILE_FIELDS: &str = "nextPageToken,incompleteSearch,files(id,name,mimeType,size,\
 quotaBytesUsed,md5Checksum,createdTime,modifiedTime,viewedByMeTime,parents,ownedByMe,shared)";
+
+/// The details read again just before a file is moved to the trash, to make
+/// sure it is still the file the scan saw.
+const CHECK_FIELDS: &str = "id,name,mimeType,ownedByMe,trashed,md5Checksum,size,modifiedTime";
 
 pub const FOLDER_MIME_TYPE: &str = "application/vnd.google-apps.folder";
 
@@ -55,6 +61,18 @@ pub struct StorageQuota {
     pub usage: Option<i64>,
     pub usage_in_drive: Option<i64>,
     pub usage_in_trash: Option<i64>,
+}
+
+/// A file as Drive describes it right now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteFile {
+    pub id: String,
+    pub mime_type: String,
+    pub owned_by_me: bool,
+    pub trashed: bool,
+    pub md5: Option<String>,
+    pub size: Option<i64>,
+    pub modified_time: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +165,24 @@ struct RawFileList {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RawRemoteFile {
+    id: String,
+    #[serde(default)]
+    mime_type: String,
+    #[serde(default)]
+    owned_by_me: bool,
+    #[serde(default)]
+    trashed: bool,
+    #[serde(default)]
+    md5_checksum: Option<String>,
+    #[serde(default)]
+    size: Option<String>,
+    #[serde(default)]
+    modified_time: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawAbout {
     #[serde(default)]
     storage_quota: Option<RawQuota>,
@@ -219,6 +255,38 @@ pub fn parse_file_page(body: &[u8]) -> Result<FilePage, DriveError> {
         files,
         next_page_token: non_empty(raw.next_page_token),
     })
+}
+
+pub fn parse_remote_file(body: &[u8]) -> Result<RemoteFile, DriveError> {
+    let raw: RawRemoteFile =
+        serde_json::from_slice(body).map_err(|error| DriveError::Malformed(error.to_string()))?;
+    Ok(RemoteFile {
+        id: raw.id,
+        mime_type: raw.mime_type,
+        owned_by_me: raw.owned_by_me,
+        trashed: raw.trashed,
+        md5: non_empty(raw.md5_checksum),
+        size: parse_number(raw.size),
+        modified_time: raw.modified_time,
+    })
+}
+
+/// Drive file ids are letters, digits, '-' and '_'. Anything else is refused
+/// before it goes into a URL.
+pub fn is_valid_file_id(file_id: &str) -> bool {
+    !file_id.is_empty()
+        && file_id.len() <= 200
+        && file_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+}
+
+fn file_url(file_id: &str) -> Result<String, DriveError> {
+    if is_valid_file_id(file_id) {
+        Ok(format!("{FILES_ENDPOINT}/{file_id}"))
+    } else {
+        Err(DriveError::Malformed("not a Drive file id".to_string()))
+    }
 }
 
 pub fn parse_storage_quota(body: &[u8]) -> Result<StorageQuota, DriveError> {
@@ -313,12 +381,14 @@ impl DriveClient {
     fn get(&self, url: &str, query: &[(&str, &str)], token: &str) -> Result<Vec<u8>, DriveError> {
         let url = url::Url::parse_with_params(url, query)
             .map_err(|error| DriveError::Malformed(error.to_string()))?;
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .map_err(|error| DriveError::Network(error.without_url().to_string()))?;
+        Self::read_reply(self.client.get(url).bearer_auth(token).send())
+    }
+
+    fn read_reply(
+        sent: Result<reqwest::blocking::Response, reqwest::Error>,
+    ) -> Result<Vec<u8>, DriveError> {
+        let response =
+            sent.map_err(|error| DriveError::Network(error.without_url().to_string()))?;
         let status = response.status().as_u16();
         let body = response
             .bytes()
@@ -350,6 +420,26 @@ impl DriveClient {
 
     pub fn storage_quota(&self, token: &str) -> Result<StorageQuota, DriveError> {
         parse_storage_quota(&self.get(ABOUT_ENDPOINT, &[("fields", "storageQuota")], token)?)
+    }
+
+    /// Reads one file's current details.
+    pub fn file_state(&self, token: &str, file_id: &str) -> Result<RemoteFile, DriveError> {
+        parse_remote_file(&self.get(&file_url(file_id)?, &[("fields", CHECK_FIELDS)], token)?)
+    }
+
+    /// Moves one file to Drive's trash. The request body is fixed: it can only
+    /// set `trashed` to true, never delete the file for good.
+    pub fn trash_file(&self, token: &str, file_id: &str) -> Result<RemoteFile, DriveError> {
+        let url = url::Url::parse_with_params(&file_url(file_id)?, &[("fields", CHECK_FIELDS)])
+            .map_err(|error| DriveError::Malformed(error.to_string()))?;
+        let sent = self
+            .client
+            .patch(url)
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(r#"{"trashed":true}"#)
+            .send();
+        parse_remote_file(&Self::read_reply(sent)?)
     }
 }
 
@@ -452,6 +542,31 @@ mod tests {
             "status": "PERMISSION_DENIED"}}"#;
         assert_eq!(classify_error(403, body), DriveError::MissingScope);
         assert!(DriveError::MissingScope.to_string().contains("Reconnect"));
+    }
+
+    #[test]
+    fn parses_a_files_current_state() {
+        let file = parse_remote_file(
+            br#"{"id": "a", "mimeType": "image/jpeg", "ownedByMe": true, "trashed": true,
+                "md5Checksum": "abc", "size": "12", "modifiedTime": "2020-01-02T00:00:00.000Z"}"#,
+        )
+        .unwrap();
+        assert!(file.owned_by_me && file.trashed);
+        assert_eq!(file.size, Some(12));
+        assert_eq!(file.md5.as_deref(), Some("abc"));
+        // A missing ownedByMe is read as not owned, so it is never trashed.
+        let unknown = parse_remote_file(br#"{"id": "b"}"#).unwrap();
+        assert!(!unknown.owned_by_me);
+    }
+
+    #[test]
+    fn only_drive_file_ids_go_into_urls() {
+        assert!(is_valid_file_id("1AbC-_9"));
+        assert!(!is_valid_file_id(""));
+        assert!(!is_valid_file_id("../x"));
+        assert!(!is_valid_file_id("a?b"));
+        assert!(file_url("a/b").is_err());
+        assert_eq!(file_url("abc").unwrap(), format!("{FILES_ENDPOINT}/abc"));
     }
 
     #[test]

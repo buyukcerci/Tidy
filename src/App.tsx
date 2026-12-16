@@ -4,10 +4,12 @@ import tidyIcon from "./assets/tidy-icon.png";
 import "./App.css";
 import "./oauth.css";
 import "./scan.css";
+import "./review.css";
 import { useConnection } from "./hooks/useConnection";
 import { AccountArea } from "./components/AccountArea";
 import { OAuthSetup } from "./components/OAuthSetup";
 import { ScanPage } from "./components/ScanPage";
+import { ReviewPage } from "./components/ReviewPage";
 import { switchToBuiltinOauthClient, type DisconnectOutcome } from "./lib/oauth";
 import { displayAccountName } from "./lib/displayAccountName";
 
@@ -247,6 +249,15 @@ function App() {
             connected={status?.state === "connected"}
             icon={<NavIcon name="Scan" />}
             onScanEnded={refreshConnection}
+            onReconnect={connection.connect}
+            reconnecting={connection.connecting}
+            onOpenReview={() => setActivePage("Review")}
+          />
+        ) : activePage === "Review" ? (
+          <ReviewPage
+            connected={status?.state === "connected"}
+            icon={<NavIcon name="Review" />}
+            onOpenScan={() => setActivePage("Scan")}
             onReconnect={connection.connect}
             reconnecting={connection.connecting}
           />
