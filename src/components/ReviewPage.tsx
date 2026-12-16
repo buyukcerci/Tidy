@@ -17,11 +17,13 @@ import {
   DATE_LABELS,
   NO_EXTENSION,
   NO_FILTERS,
+  SIZE_LABELS,
   extensionCounts,
   fileMatches,
   filtersActive,
   type DateRange,
   type Filters,
+  type SizeRange,
 } from "../lib/reviewFilter";
 
 const POLL_MS = 700;
@@ -779,7 +781,7 @@ function FilterBar({
         <input
           type="search"
           value={filters.text}
-          placeholder="Search names and folders"
+          placeholder="Search by name"
           aria-label="Search names and folders"
           onChange={(event) => set({ text: event.target.value })}
         />
@@ -801,6 +803,16 @@ function FilterBar({
           {(Object.keys(DATE_LABELS) as DateRange[]).map((range) => (
             <option key={range} value={range}>
               {DATE_LABELS[range]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="review-select">
+        <span>Size</span>
+        <select value={filters.size} onChange={(event) => set({ size: event.target.value as SizeRange })}>
+          {(Object.keys(SIZE_LABELS) as SizeRange[]).map((range) => (
+            <option key={range} value={range}>
+              {SIZE_LABELS[range]}
             </option>
           ))}
         </select>
