@@ -15,6 +15,8 @@ import {
 } from "../lib/review";
 
 const POLL_MS = 700;
+// How far down the page the back-to-top button appears.
+const TOP_BUTTON_AFTER_PX = 600;
 
 type Picked = { file: FileItem; reason: Reason };
 type Selection = Map<string, Picked>;
@@ -53,6 +55,19 @@ export function ReviewPage({
   const [stopping, setStopping] = useState(false);
   const [result, setResult] = useState<BatchReport | null>(null);
   const wasRunning = useRef(false);
+  const [scrolledDown, setScrolledDown] = useState(false);
+
+  useEffect(() => {
+    const check = () => setScrolledDown(window.scrollY > TOP_BUTTON_AFTER_PX);
+    check();
+    window.addEventListener("scroll", check, { passive: true });
+    return () => window.removeEventListener("scroll", check);
+  }, []);
+
+  function backToTop() {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+  }
 
   const loadQueue = useCallback(async (preselect: boolean) => {
     try {
@@ -331,25 +346,41 @@ export function ReviewPage({
         the file again and leaves it alone if it changed after the scan.
       </p>
 
-      <div className="review-bar" role="region" aria-label="Selection">
-        <div>
-          <strong>{plural(picked.length, "file", "files")} picked</strong>
-          <span>{formatBytes(pickedBytes)}</span>
-        </div>
-        {picked.length > 0 ? (
-          <button className="secondary-action" type="button" onClick={() => setSelection(new Map())} disabled={running}>
-            Clear
+      <div className="review-dock">
+        {scrolledDown ? (
+          <button className="review-top" type="button" onClick={backToTop} aria-label="Back to top" title="Back to top">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <path
+                d="M12 19V5M5.5 11.5 12 5l6.5 6.5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
         ) : null}
-        <button
-          className="modal-primary-action"
-          type="button"
-          disabled={picked.length === 0 || running || !connected}
-          title={connected ? undefined : "Connect your Google account on Overview first"}
-          onClick={() => setConfirming(true)}
-        >
-          Move to trash…
-        </button>
+        <div className="review-bar" role="region" aria-label="Selection">
+          <div>
+            <strong>{plural(picked.length, "file", "files")} picked</strong>
+            <span>{formatBytes(pickedBytes)}</span>
+          </div>
+          {picked.length > 0 ? (
+            <button className="secondary-action" type="button" onClick={() => setSelection(new Map())} disabled={running}>
+              Clear
+            </button>
+          ) : null}
+          <button
+            className="modal-primary-action"
+            type="button"
+            disabled={picked.length === 0 || running || !connected}
+            title={connected ? undefined : "Connect your Google account on Overview first"}
+            onClick={() => setConfirming(true)}
+          >
+            Move to trash…
+          </button>
+        </div>
       </div>
 
       {confirming ? (
