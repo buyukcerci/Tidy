@@ -33,6 +33,17 @@ export function AccountArea({
 }: Props) {
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
 
+  const disconnectDialog = confirmingDisconnect ? (
+    <DisconnectDialog
+      busy={controls.disconnecting}
+      onCancel={() => setConfirmingDisconnect(false)}
+      onChoice={async (erase) => {
+        setConfirmingDisconnect(false);
+        onDisconnectResult(await controls.disconnect(erase));
+      }}
+    />
+  ) : null;
+
   if (!configured) {
     return (
       <button className="account-state account-state-action" type="button" onClick={onOpenSetup}>
@@ -49,14 +60,6 @@ export function AccountArea({
     );
   }
 
-  if (connectedAccountName && authentication === "temporarily_unavailable") {
-    return (
-      <span className="account-state account-state-waiting">
-        Drive unavailable — will retry automatically
-      </span>
-    );
-  }
-
   if (connectedAccountName) {
     const initial = connectedAccountName.charAt(0).toUpperCase();
     return (
@@ -64,7 +67,11 @@ export function AccountArea({
         <span className="account-avatar" aria-hidden="true">{initial}</span>
         <span className="account-label">
           <strong>{connectedAccountName}</strong>
-          <span>Google Drive connected</span>
+          <span>
+            {authentication === "temporarily_unavailable"
+              ? "Drive unavailable, retrying shortly"
+              : "Google Drive connected"}
+          </span>
         </span>
         <span className="account-divider" />
         <span className="account-actions">
@@ -76,16 +83,7 @@ export function AccountArea({
             Disconnect
           </button>
         </span>
-        {confirmingDisconnect ? (
-          <DisconnectDialog
-            busy={controls.disconnecting}
-            onCancel={() => setConfirmingDisconnect(false)}
-            onChoice={async (erase) => {
-              setConfirmingDisconnect(false);
-              onDisconnectResult(await controls.disconnect(erase));
-            }}
-          />
-        ) : null}
+        {disconnectDialog}
       </div>
     );
   }
@@ -100,6 +98,14 @@ export function AccountArea({
         <button type="button" className="account-link" onClick={controls.connect}>
           Reconnect
         </button>
+        <button
+          type="button"
+          className="account-link"
+          onClick={() => setConfirmingDisconnect(true)}
+        >
+          Remove
+        </button>
+        {disconnectDialog}
       </span>
     );
   }

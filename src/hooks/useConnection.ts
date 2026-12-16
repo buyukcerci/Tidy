@@ -8,6 +8,8 @@ import {
   type DisconnectOutcome,
 } from "../lib/oauth";
 
+const RETRY_DELAY_MS = 30_000;
+
 export function useConnection() {
   const [status, setStatus] = useState<ConnectionStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -28,6 +30,17 @@ export function useConnection() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Google or the keychain was briefly unreachable: check again on a timer
+  // instead of waiting for the next user action.
+  const retryPending = status?.authentication === "temporarily_unavailable";
+  useEffect(() => {
+    if (!retryPending) {
+      return;
+    }
+    const timer = window.setTimeout(() => void refresh(), RETRY_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [retryPending, status, refresh]);
 
   const connect = useCallback(async () => {
     cancelledRef.current = false;
