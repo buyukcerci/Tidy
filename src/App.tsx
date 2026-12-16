@@ -20,11 +20,29 @@ type HealthStatus = {
   };
 };
 
-const pages: { name: Page; label: string; icon: Page }[] = [
-  { name: "Dashboard", label: "Overview", icon: "Dashboard" },
-  { name: "Scan", label: "Drive scan", icon: "Scan" },
-  { name: "Review", label: "Review queue", icon: "Review" },
-  { name: "History", label: "History", icon: "History" },
+const pages: { name: Page; label: string; icon: Page; summary: string; emptyTitle: string }[] = [
+  { name: "Dashboard", label: "Overview", icon: "Dashboard", summary: "", emptyTitle: "" },
+  {
+    name: "Scan",
+    label: "Drive scan",
+    icon: "Scan",
+    emptyTitle: "No scans yet",
+    summary: "Scan your Drive's file details to find duplicates, large files and files you no longer open.",
+  },
+  {
+    name: "Review",
+    label: "Review queue",
+    icon: "Review",
+    emptyTitle: "Nothing to review",
+    summary: "Suggestions from a scan wait here. Nothing changes in your Drive until you approve it.",
+  },
+  {
+    name: "History",
+    label: "History",
+    icon: "History",
+    emptyTitle: "No changes yet",
+    summary: "Every change you approve is listed here, so you can see what Tidy did and when.",
+  },
 ];
 
 function App() {
@@ -34,6 +52,7 @@ function App() {
   const [showSetup, setShowSetup] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const currentPage = pages.find((page) => page.name === activePage) ?? pages[0];
   const connection = useConnection();
   const status = connection.status;
   const configured = status?.oauth_configured ?? false;
@@ -176,7 +195,7 @@ function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <span className="eyebrow">{activePage}</span>
+          <span className="page-title">{currentPage.label}</span>
           <AccountArea
             configured={configured}
             connectedAccountName={connectedName}
@@ -220,11 +239,16 @@ function App() {
             heroAction={heroAction()}
           />
         ) : (
-          <section className="placeholder-panel">
-            <span className="eyebrow">Workspace</span>
-            <h1>{activePage}</h1>
-            <p>This workspace is not available yet.</p>
-          </section>
+          <div className="empty-page">
+            <section className="empty-state">
+              <span className="empty-icon" aria-hidden="true">
+                <NavIcon name={currentPage.icon} />
+              </span>
+              <h1>{currentPage.emptyTitle}</h1>
+              <p>{currentPage.summary}</p>
+              <span className="soon-pill">Coming in a later version</span>
+            </section>
+          </div>
         )}
       </main>
 

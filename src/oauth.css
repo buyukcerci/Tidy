@@ -69,7 +69,7 @@
   border-radius: 50%;
   background: linear-gradient(145deg, #1a73e8, #6ea1f4);
   color: #fff;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 28%);
 }
@@ -84,7 +84,7 @@
   max-width: 170px;
   overflow: hidden;
   color: #303134;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -92,7 +92,7 @@
 
 .account-label > span {
   color: #7b8085;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .account-divider {
@@ -112,7 +112,7 @@
   background: transparent;
   color: #1967d2;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
   padding: 6px 8px;
 }
@@ -139,13 +139,13 @@
   border-radius: 18px;
   background: #edf7ef;
   color: #137333;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
 }
 
 .hero-note {
   color: #70757a !important;
-  font-size: 11px !important;
+  font-size: 13px !important;
   margin-top: 12px !important;
 }
 
@@ -163,7 +163,7 @@
   background: transparent;
   color: #1967d2;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -176,7 +176,7 @@
   border-bottom: 1px solid #efd17a;
   background: #fff8e3;
   color: #754d00;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.45;
 }
 
@@ -187,7 +187,7 @@
   background: transparent;
   color: #1967d2;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -280,7 +280,7 @@
   display: block;
   margin-bottom: 4px;
   color: #1967d2;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: .11em;
   text-transform: uppercase;
@@ -321,7 +321,7 @@
 .oauth-intro {
   margin: 18px 32px 20px;
   color: #62676c;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.55;
 }
 
@@ -351,13 +351,13 @@
 .config-field-heading > span {
   color: #8b9095;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: .08em;
 }
 
 .field-label {
   color: #44484c;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -372,7 +372,7 @@
   background: #f8f9fa;
   color: #303134;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.55;
 }
 
@@ -385,7 +385,7 @@
   border-radius: 0 8px 8px 0;
   background: #fce8e6;
   color: #a50e0e;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.45;
 }
 
@@ -395,7 +395,7 @@
   gap: 8px;
   margin: 15px 32px 0;
   color: #667069;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .scope-note svg {
@@ -426,7 +426,7 @@
   padding: 8px 16px;
   border-radius: 19px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -457,7 +457,7 @@
 .modal-narrow .modal-hint {
   margin: 15px 0 20px;
   color: #6b7075;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.55;
 }
 
@@ -497,7 +497,7 @@
   border-radius: 10px;
   background: #e8f0fe;
   color: #1967d2;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -509,8 +509,8 @@
 .choice-row > span:last-child { min-width: 0; }
 .choice-row strong,
 .choice-row small { display: block; }
-.choice-row strong { font-size: 12px; font-weight: 500; }
-.choice-row small { margin-top: 3px; color: #71767b; font-size: 10px; line-height: 1.4; }
+.choice-row strong { font-size: 14px; font-weight: 500; }
+.choice-row small { margin-top: 3px; color: #71767b; font-size: 12px; line-height: 1.4; }
 
 @keyframes backdrop-in { from { opacity: 0; } }
 @keyframes modal-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
@@ -588,12 +588,12 @@
   place-items: center;
   border-radius: 50%;
   background: #eef0f2;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
 }
 
 .wizard-steps strong {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.3;
 }
@@ -620,14 +620,14 @@
   align-items: baseline;
   gap: 8px;
   margin: 0 0 10px;
-  color: #303134;
-  font-size: 14px;
+  color: #202124;
+  font-size: 17px;
   font-weight: 500;
 }
 
 .wizard-panel h3 small {
-  color: #8b9095;
-  font-size: 11px;
+  color: #6b7075;
+  font-size: 13px;
   font-weight: 400;
 }
 
@@ -635,7 +635,7 @@
   margin: 0 0 14px;
   padding-left: 18px;
   color: #4d5156;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.6;
 }
 
@@ -649,7 +649,7 @@
   background: none;
   color: #1a73e8;
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   cursor: pointer;
 }
@@ -672,7 +672,7 @@
 
 .wizard-values dt {
   color: #7a7f84;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .wizard-values dd {
@@ -685,7 +685,7 @@
 
 .wizard-values code {
   color: #303134;
-  font-size: 11px;
+  font-size: 13px;
   word-break: break-all;
 }
 
@@ -699,10 +699,10 @@
   border-radius: 10px;
   background: #e6f4ea;
   color: #1e4620;
-  font-size: 12px;
+  font-size: 14px;
 }
 
-.wizard-found code { font-size: 11px; word-break: break-all; }
+.wizard-found code { font-size: 13px; word-break: break-all; }
 
 .drop-zone {
   display: flex;
@@ -715,11 +715,11 @@
   border-radius: 12px;
   background: #f8f9fa;
   color: #7a7f84;
-  font-size: 11px;
+  font-size: 13px;
   transition: border-color 150ms ease, background 150ms ease;
 }
 
-.drop-zone strong { color: #44484c; font-size: 12px; font-weight: 500; }
+.drop-zone strong { color: #44484c; font-size: 14px; font-weight: 500; }
 
 .drop-zone.is-dragging {
   border-color: #1a73e8;
@@ -731,7 +731,7 @@
 .wizard-hint {
   margin: 12px 0 0;
   color: #7a7f84;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
