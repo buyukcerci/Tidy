@@ -727,21 +727,32 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let cancel = AtomicBool::new(false);
 
-        let favicon = send(port, "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-        // A client that connects and never sends anything must not block.
-        let _idle = TcpStream::connect(("127.0.0.1", port)).expect("should connect");
-        let redirect = send(
-            port,
-            &format!(
-                "GET {CALLBACK_PATH}?code=ABC&state={} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-                flow.state
-            ),
-        );
+        // The requests go one after another. Sent side by side, the redirect
+        // could reach the listener first; the wait then returned and the
+        // favicon request was never answered, which hung the test.
+        let state = flow.state.clone();
+        let client = std::thread::spawn(move || {
+            // A client that connects and never sends anything must not block.
+            let _idle = TcpStream::connect(("127.0.0.1", port)).expect("should connect");
+            let favicon = send(port, "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .join()
+                .unwrap();
+            let redirect = send(
+                port,
+                &format!(
+                    "GET {CALLBACK_PATH}?code=ABC&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                ),
+            )
+            .join()
+            .unwrap();
+            (favicon, redirect)
+        });
 
         let request = wait_for_callback(&listener, &flow, &cancel).expect("redirect accepted");
         assert_eq!(request.code.as_deref(), Some("ABC"));
-        assert!(favicon.join().unwrap().starts_with("HTTP/1.1 404"));
-        assert!(redirect.join().unwrap().starts_with("HTTP/1.1 200"));
+        let (favicon, redirect) = client.join().unwrap();
+        assert!(favicon.starts_with("HTTP/1.1 404"));
+        assert!(redirect.starts_with("HTTP/1.1 200"));
     }
 
     #[test]
