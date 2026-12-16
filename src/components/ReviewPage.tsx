@@ -342,8 +342,6 @@ export function ReviewPage({
         </div>
       </section>
 
-      <FilterBar filters={filters} extensions={extensions} onChange={setFilters} />
-
       <div className="review-tabs" role="tablist" aria-label="Suggestions">
         {tabs.map((item) => (
           <button
@@ -367,6 +365,7 @@ export function ReviewPage({
       </div>
 
       <section className={`scan-list review-list ${running ? "is-stale" : ""}`}>
+        <FilterBar filters={filters} extensions={extensions} onChange={setFilters} />
         {tab === "duplicate" ? (
           <DuplicateTab
             sets={visible.duplicates}
@@ -781,45 +780,52 @@ function FilterBar({
         <input
           type="search"
           value={filters.text}
-          placeholder="Search by name"
-          aria-label="Search names and folders"
+          placeholder="Filter by name"
+          aria-label="Filter by name or folder"
           onChange={(event) => set({ text: event.target.value })}
         />
       </label>
-      <label className="review-select">
-        <span>Type</span>
-        <select value={filters.extension} onChange={(event) => set({ extension: event.target.value })}>
-          <option value="">All types</option>
-          {extensions.map((item) => (
-            <option key={item.extension} value={item.extension}>
-              {item.extension === NO_EXTENSION ? "No extension" : `.${item.extension}`} ({formatCount(item.count)})
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="review-select">
-        <span>Changed</span>
-        <select value={filters.date} onChange={(event) => set({ date: event.target.value as DateRange })}>
-          {(Object.keys(DATE_LABELS) as DateRange[]).map((range) => (
-            <option key={range} value={range}>
-              {DATE_LABELS[range]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="review-select">
-        <span>Size</span>
-        <select value={filters.size} onChange={(event) => set({ size: event.target.value as SizeRange })}>
-          {(Object.keys(SIZE_LABELS) as SizeRange[]).map((range) => (
-            <option key={range} value={range}>
-              {SIZE_LABELS[range]}
-            </option>
-          ))}
-        </select>
-      </label>
+      <select
+        className={`review-chip ${filters.extension ? "active" : ""}`}
+        aria-label="File type"
+        value={filters.extension}
+        onChange={(event) => set({ extension: event.target.value })}
+      >
+        <option value="">All types</option>
+        {extensions.map((item) => (
+          <option key={item.extension} value={item.extension}>
+            {item.extension === NO_EXTENSION ? "No extension" : `.${item.extension}`} ({formatCount(item.count)})
+          </option>
+        ))}
+      </select>
+      <select
+        className={`review-chip ${filters.date !== "any" ? "active" : ""}`}
+        aria-label="Last changed"
+        title="Last changed"
+        value={filters.date}
+        onChange={(event) => set({ date: event.target.value as DateRange })}
+      >
+        {(Object.keys(DATE_LABELS) as DateRange[]).map((range) => (
+          <option key={range} value={range}>
+            {DATE_LABELS[range]}
+          </option>
+        ))}
+      </select>
+      <select
+        className={`review-chip ${filters.size !== "any" ? "active" : ""}`}
+        aria-label="Size"
+        value={filters.size}
+        onChange={(event) => set({ size: event.target.value as SizeRange })}
+      >
+        {(Object.keys(SIZE_LABELS) as SizeRange[]).map((range) => (
+          <option key={range} value={range}>
+            {SIZE_LABELS[range]}
+          </option>
+        ))}
+      </select>
       {filtersActive(filters) ? (
         <button className="link-button" type="button" onClick={() => onChange(NO_FILTERS)}>
-          Clear filters
+          Clear
         </button>
       ) : null}
     </div>

@@ -21,11 +21,11 @@ export const NO_FILTERS: Filters = { text: "", extension: "", date: "any", size:
 export const NO_EXTENSION = "-";
 
 export const DATE_LABELS: Record<DateRange, string> = {
-  any: "Any time",
-  last_year: "In the last year",
+  any: "Any date",
+  last_year: "Past year",
   "1_3_years": "1 to 3 years ago",
   "3_5_years": "3 to 5 years ago",
-  over_5_years: "More than 5 years ago",
+  over_5_years: "5+ years ago",
 };
 
 export const SIZE_LABELS: Record<SizeRange, string> = {
