@@ -11,11 +11,12 @@ pub struct DatabaseStatus {
     pub schema_version: i64,
 }
 
-const MIGRATIONS: [(i64, &str); 4] = [
+const MIGRATIONS: [(i64, &str); 5] = [
     (2, include_str!("../migrations/002_account.sql")),
     (3, include_str!("../migrations/003_auth_state.sql")),
     (4, include_str!("../migrations/004_drive_scan.sql")),
     (5, include_str!("../migrations/005_trash_actions.sql")),
+    (6, include_str!("../migrations/006_restore_actions.sql")),
 ];
 
 const OAUTH_CLIENT_ID_KEY: &str = "google_oauth_client_id";
@@ -208,6 +209,7 @@ pub fn erase_local_data(data_dir: &Path) -> Result<(), String> {
     // The scan tables are emptied, not dropped: migration 004 is recorded as
     // applied and would not create them again.
     crate::scan::clear_all(&connection).map_err(|error| error.to_string())?;
+    crate::restore::clear_all(&connection).map_err(|error| error.to_string())?;
     crate::trash::clear_all(&connection).map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -293,7 +295,7 @@ mod tests {
         let result = initialize(&data_dir).expect("database should initialize");
 
         assert_eq!(result.status, "ok");
-        assert_eq!(result.schema_version, 5);
+        assert_eq!(result.schema_version, 6);
         assert!(data_dir.join("tidy.sqlite3").exists());
 
         fs::remove_dir_all(data_dir).expect("test database should be removable");
@@ -519,7 +521,7 @@ mod tests {
         drop(connection);
 
         let status = initialize(&data_dir).expect("database should upgrade");
-        assert_eq!(status.schema_version, 5);
+        assert_eq!(status.schema_version, 6);
         set_account_connected(&data_dir, "subject-1", None, None).expect("account should save");
 
         fs::remove_dir_all(data_dir).expect("test database should be removable");

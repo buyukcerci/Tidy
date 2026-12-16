@@ -1,10 +1,10 @@
 //! Google Drive API calls.
 //!
 //! The scan only makes GET requests for file details (metadata) and storage
-//! usage. The one change Tidy can make is `trash_file`, which moves a single
-//! file to Drive's trash, where Google keeps it for 30 days and it can be
-//! restored. Nothing here deletes a file for good, empties the trash, or
-//! downloads file contents.
+//! usage. The only changes Tidy can make are `trash_file`, which moves a
+//! single file to Drive's trash, where Google keeps it for 30 days, and
+//! `restore_file`, which takes one back out. Nothing here deletes a file for
+//! good, empties the trash, or downloads file contents.
 
 use std::time::Duration;
 
@@ -430,6 +430,21 @@ impl DriveClient {
     /// Moves one file to Drive's trash. The request body is fixed: it can only
     /// set `trashed` to true, never delete the file for good.
     pub fn trash_file(&self, token: &str, file_id: &str) -> Result<RemoteFile, DriveError> {
+        self.set_trashed(token, file_id, r#"{"trashed":true}"#)
+    }
+
+    /// Takes one file out of Drive's trash, back to where it was. The request
+    /// body is fixed: it can only set `trashed` to false.
+    pub fn restore_file(&self, token: &str, file_id: &str) -> Result<RemoteFile, DriveError> {
+        self.set_trashed(token, file_id, r#"{"trashed":false}"#)
+    }
+
+    fn set_trashed(
+        &self,
+        token: &str,
+        file_id: &str,
+        body: &'static str,
+    ) -> Result<RemoteFile, DriveError> {
         let url = url::Url::parse_with_params(&file_url(file_id)?, &[("fields", CHECK_FIELDS)])
             .map_err(|error| DriveError::Malformed(error.to_string()))?;
         let sent = self
@@ -437,7 +452,7 @@ impl DriveClient {
             .patch(url)
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(r#"{"trashed":true}"#)
+            .body(body)
             .send();
         parse_remote_file(&Self::read_reply(sent)?)
     }

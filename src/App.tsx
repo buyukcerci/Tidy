@@ -5,11 +5,13 @@ import "./App.css";
 import "./oauth.css";
 import "./scan.css";
 import "./review.css";
+import "./history.css";
 import { useConnection } from "./hooks/useConnection";
 import { AccountArea } from "./components/AccountArea";
 import { OAuthSetup } from "./components/OAuthSetup";
 import { ScanPage } from "./components/ScanPage";
 import { ReviewPage } from "./components/ReviewPage";
+import { HistoryPage } from "./components/HistoryPage";
 import { switchToBuiltinOauthClient, type DisconnectOutcome } from "./lib/oauth";
 import { displayAccountName } from "./lib/displayAccountName";
 
@@ -45,7 +47,7 @@ const pages: { name: Page; label: string; icon: Page; summary: string; emptyTitl
     label: "History",
     icon: "History",
     emptyTitle: "No changes yet",
-    summary: "Every change you approve is listed here, so you can see what Tidy did and when.",
+    summary: "Every move to the trash is listed here, and you can put files back for 30 days.",
   },
 ];
 
@@ -258,6 +260,14 @@ function App() {
             connected={status?.state === "connected"}
             icon={<NavIcon name="Review" />}
             onOpenScan={() => setActivePage("Scan")}
+            onReconnect={connection.connect}
+            reconnecting={connection.connecting}
+          />
+        ) : activePage === "History" ? (
+          <HistoryPage
+            connected={status?.state === "connected"}
+            icon={<NavIcon name="History" />}
+            onOpenReview={() => setActivePage("Review")}
             onReconnect={connection.connect}
             reconnecting={connection.connecting}
           />

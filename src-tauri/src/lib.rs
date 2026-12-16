@@ -2,6 +2,7 @@ mod database;
 mod drive;
 mod keychain;
 mod oauth;
+mod restore;
 mod review;
 mod scan;
 mod setup;
@@ -44,9 +45,17 @@ pub struct TrashState {
     progress: Arc<Mutex<Option<trash::TrashProgress>>>,
 }
 
-/// Held while a scan or a batch of trash moves is being started, so the two
-/// never run at once: a scan that finished during a batch would replace the
-/// results the batch is working from.
+/// The one undo from the History page that can run at a time.
+pub struct RestoreState {
+    cancel: Mutex<Arc<AtomicBool>>,
+    running: Arc<AtomicBool>,
+    progress: Arc<Mutex<Option<restore::RestoreProgress>>>,
+}
+
+/// Held while a scan, a batch of trash moves or an undo is being started, so
+/// only one runs at a time: a scan that finished during a batch would replace
+/// the results the batch is working from, and a move and an undo of the same
+/// file must not race.
 pub struct DriveWorkLock(Mutex<()>);
 
 #[derive(serde::Serialize)]
@@ -54,6 +63,13 @@ struct TrashStatusView {
     running: bool,
     progress: Option<trash::TrashProgress>,
     latest: Option<trash::BatchReport>,
+}
+
+#[derive(serde::Serialize)]
+struct RestoreStatusView {
+    running: bool,
+    progress: Option<restore::RestoreProgress>,
+    latest: Option<restore::RestoreReport>,
 }
 
 #[derive(serde::Serialize)]
@@ -359,6 +375,7 @@ async fn begin_google_connect(
             // account's Drive.
             let connection = database::connect(&data_dir)?;
             scan::clear_all(&connection).map_err(|error| error.to_string())?;
+            restore::clear_all(&connection).map_err(|error| error.to_string())?;
             trash::clear_all(&connection).map_err(|error| error.to_string())?;
             let previous_username = oauth::keychain_username(&previous.subject_id);
             let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -443,6 +460,7 @@ fn disconnect_account(
     // after the account's data is erased.
     stop_scan_and_wait(app, Duration::from_secs(15));
     stop_trash_and_wait(app, Duration::from_secs(15));
+    stop_restore_and_wait(app, Duration::from_secs(15));
 
     let (revoked, keychain_cleared) = forget_refresh_token(&oauth::keychain_username(&subject_id));
 
@@ -580,8 +598,8 @@ fn drive_access_token(app: &AppHandle, force_refresh: bool) -> Result<String, St
 }
 
 /// Talks to Drive through the signed-in account. The scan only reads; the
-/// one change, moving a file to the trash, is made by the review queue after
-/// the user confirms it.
+/// two changes, moving a file to the trash and putting it back, are made by
+/// the review queue and the History page after the user confirms them.
 struct LiveSource {
     app: AppHandle,
     client: drive::DriveClient,
@@ -629,6 +647,18 @@ impl trash::TrashTarget for LiveSource {
     }
 }
 
+impl restore::RestoreTarget for LiveSource {
+    fn file_state(&mut self, file_id: &str) -> Result<drive::RemoteFile, drive::DriveError> {
+        let token = self.token()?;
+        self.client.file_state(&token, file_id)
+    }
+
+    fn restore(&mut self, file_id: &str) -> Result<drive::RemoteFile, drive::DriveError> {
+        let token = self.token()?;
+        self.client.restore_file(&token, file_id)
+    }
+}
+
 /// Starts a read-only scan of the connected account's Drive in the
 /// background. Progress is read with get_scan_progress.
 #[tauri::command]
@@ -636,6 +666,7 @@ fn start_drive_scan(
     app: AppHandle,
     state: State<'_, ScanState>,
     trash_state: State<'_, TrashState>,
+    restore_state: State<'_, RestoreState>,
     work_lock: State<'_, DriveWorkLock>,
 ) -> Result<(), String> {
     let data_dir = app
@@ -652,6 +683,11 @@ fn start_drive_scan(
     let _work = work_lock.0.lock().map_err(|error| error.to_string())?;
     if trash_state.running.load(Ordering::SeqCst) {
         return Err("Tidy is moving files to the trash. Scan again when it's done.".to_string());
+    }
+    if restore_state.running.load(Ordering::SeqCst) {
+        return Err(
+            "Tidy is putting files back from the trash. Scan again when it's done.".to_string(),
+        );
     }
     if state.running.swap(true, Ordering::SeqCst) {
         return Err("A scan is already running.".to_string());
@@ -777,6 +813,7 @@ fn start_trash(
     items: Vec<trash::TrashItem>,
     state: State<'_, TrashState>,
     scan_state: State<'_, ScanState>,
+    restore_state: State<'_, RestoreState>,
     work_lock: State<'_, DriveWorkLock>,
 ) -> Result<i64, String> {
     let data_dir = app
@@ -793,6 +830,11 @@ fn start_trash(
     let _work = work_lock.0.lock().map_err(|error| error.to_string())?;
     if scan_state.running.load(Ordering::SeqCst) {
         return Err("A scan is running. Review the files again when it's done.".to_string());
+    }
+    if restore_state.running.load(Ordering::SeqCst) {
+        return Err(
+            "Tidy is putting files back from the trash. Try again when it's done.".to_string(),
+        );
     }
     if state.running.swap(true, Ordering::SeqCst) {
         return Err("Tidy is already moving files to the trash.".to_string());
@@ -890,6 +932,164 @@ fn get_trash_status(
     })
 }
 
+/// Past moves to the trash, newest first, for the History page.
+#[tauri::command]
+async fn get_history(app: AppHandle) -> Result<Vec<restore::HistoryBatch>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?;
+        let connection = database::connect(&data_dir)?;
+        restore::batches(&connection).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("history failed: {error}"))?
+}
+
+/// Every file of one past move, with what happened to it since.
+#[tauri::command]
+async fn get_history_batch(
+    app: AppHandle,
+    batch_id: i64,
+) -> Result<Vec<restore::HistoryItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?;
+        let connection = database::connect(&data_dir)?;
+        restore::batch_items(&connection, batch_id).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("history failed: {error}"))?
+}
+
+/// Puts files Tidy moved back out of Drive's trash, after the user confirms,
+/// in the background. Progress is read with get_restore_status.
+#[tauri::command]
+fn start_restore(
+    app: AppHandle,
+    scope: restore::RestoreScope,
+    state: State<'_, RestoreState>,
+    scan_state: State<'_, ScanState>,
+    trash_state: State<'_, TrashState>,
+    work_lock: State<'_, DriveWorkLock>,
+) -> Result<i64, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    if !matches!(
+        database::get_account_state(&data_dir)?,
+        AccountState::Connected(_)
+    ) {
+        return Err("Connect your Google account before putting files back.".to_string());
+    }
+    let connection = database::connect(&data_dir)?;
+    let _work = work_lock.0.lock().map_err(|error| error.to_string())?;
+    if scan_state.running.load(Ordering::SeqCst) {
+        return Err("A scan is running. Try again when it's done.".to_string());
+    }
+    if trash_state.running.load(Ordering::SeqCst) {
+        return Err("Tidy is moving files to the trash. Try again when it's done.".to_string());
+    }
+    if state.running.swap(true, Ordering::SeqCst) {
+        return Err("Tidy is already putting files back.".to_string());
+    }
+    let (restore_id, total) = match restore::prepare(&connection, scope) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            state.running.store(false, Ordering::SeqCst);
+            return Err(error.to_string());
+        }
+    };
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut current) = state.cancel.lock() {
+        *current = cancel.clone();
+    }
+    if let Ok(mut progress) = state.progress.lock() {
+        *progress = Some(restore::RestoreProgress {
+            restore_id,
+            total,
+            ..restore::RestoreProgress::default()
+        });
+    }
+    let running = state.running.clone();
+    let progress = state.progress.clone();
+    let mut target = LiveSource {
+        app: app.clone(),
+        client: drive::DriveClient::new(),
+        force_refresh: false,
+    };
+    std::thread::spawn(move || {
+        // The outcome of every file is saved in restore_actions.
+        if let Err(error) = restore::run_restore(
+            &connection,
+            restore_id,
+            &mut target,
+            &cancel,
+            &progress,
+            &scan::interruptible_sleep,
+        ) {
+            let _ = restore::abort_restore(&connection, restore_id, &error.to_string());
+        }
+        running.store(false, Ordering::SeqCst);
+    });
+    Ok(restore_id)
+}
+
+/// Stops a running undo after the file it is on.
+#[tauri::command]
+fn cancel_restore(state: State<'_, RestoreState>) -> Result<(), String> {
+    state
+        .cancel
+        .lock()
+        .map_err(|error| error.to_string())?
+        .store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+fn stop_restore_and_wait(app: &AppHandle, limit: Duration) {
+    let state = app.state::<RestoreState>();
+    if let Ok(cancel) = state.cancel.lock() {
+        cancel.store(true, Ordering::SeqCst);
+    }
+    let deadline = Instant::now() + limit;
+    while state.running.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[tauri::command]
+fn get_restore_status(
+    app: AppHandle,
+    state: State<'_, RestoreState>,
+) -> Result<RestoreStatusView, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    let connection = database::connect(&data_dir)?;
+    let latest = restore::latest_restore(&connection).map_err(|error| error.to_string())?;
+    let running = state.running.load(Ordering::SeqCst);
+    let progress = if running {
+        state
+            .progress
+            .lock()
+            .map_err(|error| error.to_string())?
+            .clone()
+    } else {
+        None
+    };
+    Ok(RestoreStatusView {
+        running,
+        progress,
+        latest,
+    })
+}
+
 /// Drive file ids are letters, digits, '-' and '_'. Anything else is refused
 /// so only a Drive page can be opened.
 fn drive_file_url(file_id: &str) -> Option<String> {
@@ -927,6 +1127,11 @@ pub fn run() {
             running: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(Mutex::new(None)),
         })
+        .manage(RestoreState {
+            cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            running: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(Mutex::new(None)),
+        })
         .manage(DriveWorkLock(Mutex::new(())))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -938,6 +1143,8 @@ pub fn run() {
             scan::recover_interrupted(&connection)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             trash::recover_interrupted(&connection)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            restore::recover_interrupted(&connection)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
 
             let window = app.get_webview_window("main").ok_or_else(|| {
@@ -968,7 +1175,12 @@ pub fn run() {
             start_trash,
             cancel_trash,
             get_trash_status,
-            open_drive_trash
+            open_drive_trash,
+            get_history,
+            get_history_batch,
+            start_restore,
+            cancel_restore,
+            get_restore_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tidy application");
