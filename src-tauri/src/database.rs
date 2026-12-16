@@ -50,7 +50,14 @@ fn apply_migrations(connection: &Connection) -> Result<(), String> {
         .execute_batch(include_str!("../migrations/001_initial.sql"))
         .map_err(|error| error.to_string())?;
 
-    for (version, migration) in MIGRATIONS {
+    apply_migration_list(connection, &MIGRATIONS)
+}
+
+// Each migration runs in its own transaction. Migration 003 has two ALTER
+// TABLE statements; if the second failed, the first used to stay applied and
+// every later start failed on "duplicate column".
+fn apply_migration_list(connection: &Connection, migrations: &[(i64, &str)]) -> Result<(), String> {
+    for &(version, migration) in migrations {
         let applied: bool = connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
@@ -59,9 +66,13 @@ fn apply_migrations(connection: &Connection) -> Result<(), String> {
             )
             .map_err(|error| error.to_string())?;
         if !applied {
-            connection
-                .execute_batch(migration)
+            let transaction = connection
+                .unchecked_transaction()
                 .map_err(|error| error.to_string())?;
+            transaction
+                .execute_batch(migration)
+                .map_err(|error| format!("migration {version} failed: {error}"))?;
+            transaction.commit().map_err(|error| error.to_string())?;
         }
     }
     Ok(())
@@ -421,6 +432,33 @@ mod tests {
             }
             other => panic!("expected connected account, got {other:?}"),
         }
+
+        fs::remove_dir_all(data_dir).expect("test database should be removable");
+    }
+
+    #[test]
+    fn failed_migration_leaves_no_partial_changes() {
+        let data_dir = temp_data_dir("partial-migration");
+        initialize(&data_dir).expect("database should initialize");
+        let connection = connect(&data_dir).unwrap();
+
+        let broken = [(
+            99,
+            "ALTER TABLE app_metadata ADD COLUMN extra TEXT;
+             SELECT * FROM table_that_does_not_exist;
+             INSERT INTO schema_migrations (version) VALUES (99);",
+        )];
+        assert!(apply_migration_list(&connection, &broken).is_err());
+
+        let extra_columns: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('app_metadata') WHERE name = 'extra'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(extra_columns, 0);
+        drop(connection);
 
         fs::remove_dir_all(data_dir).expect("test database should be removable");
     }
