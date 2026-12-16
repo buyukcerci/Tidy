@@ -33,3 +33,6 @@ src-tauri/target
 # Local application data
 *.sqlite
 *.sqlite3
+
+# Google OAuth client files (never commit)
+client_secret*.json

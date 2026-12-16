@@ -232,6 +232,18 @@ pub fn save_oauth_config(
     Ok(())
 }
 
+/// Removes a bring-your-own client so Tidy falls back to its built-in one.
+pub fn clear_oauth_config(data_dir: &Path) -> Result<(), String> {
+    let connection = connect(data_dir)?;
+    connection
+        .execute(
+            "DELETE FROM app_metadata WHERE key IN (?1, ?2)",
+            params![OAUTH_CLIENT_ID_KEY, OAUTH_CLIENT_SECRET_KEY],
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 fn read_metadata(connection: &Connection, key: &str) -> Result<Option<String>, String> {
     connection
         .query_row(
@@ -401,6 +413,17 @@ mod tests {
         assert_eq!(config.client_secret, "client-secret");
 
         fs::remove_dir_all(data_dir).expect("test database should be removable");
+    }
+
+    #[test]
+    fn clear_oauth_config_removes_custom_client() {
+        let data_dir = temp_data_dir("clear-oauth");
+        save_oauth_config(&data_dir, "client-id-123", "secret").expect("config should save");
+        clear_oauth_config(&data_dir).expect("config should clear");
+        assert!(get_oauth_config(&data_dir)
+            .expect("config should read")
+            .is_none());
+        clear_oauth_config(&data_dir).expect("clearing twice is fine");
     }
 
     #[test]

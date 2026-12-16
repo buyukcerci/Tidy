@@ -15,8 +15,12 @@ export type Account = {
   status: string;
 };
 
+export type OauthSource = "custom" | "builtin" | "none";
+
 export type ConnectionStatus = {
   oauth_configured: boolean;
+  oauth_source: OauthSource;
+  builtin_client_available: boolean;
   state: ConnectionState;
   account: Account | null;
   authentication: AuthenticationStatus;
@@ -61,6 +65,10 @@ export type SetupPage =
   | "consent_screen"
   | "audience"
   | "create_client";
+
+export function switchToBuiltinOauthClient(): Promise<void> {
+  return invoke("use_builtin_oauth_client");
+}
 
 export function openSetupPage(page: SetupPage): Promise<void> {
   return invoke("open_setup_page", { page });

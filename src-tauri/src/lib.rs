@@ -50,9 +50,22 @@ enum AuthenticationStatus {
     ReauthenticationRequired,
 }
 
+/// Where the Google client Tidy signs in with comes from.
+#[derive(serde::Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum OauthSource {
+    /// The user's own client from the setup wizard.
+    Custom,
+    /// The default client baked in at build time.
+    Builtin,
+    None,
+}
+
 #[derive(serde::Serialize)]
 struct ConnectionStatus {
     oauth_configured: bool,
+    oauth_source: OauthSource,
+    builtin_client_available: bool,
     state: ConnectionState,
     account: Option<AccountRecord>,
     authentication: AuthenticationStatus,
@@ -100,7 +113,9 @@ fn connection_status(app: &AppHandle) -> Result<ConnectionStatus, String> {
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    let oauth_configured = database::get_oauth_config(&data_dir)?.is_some();
+    let oauth_source = effective_oauth_config(&data_dir)?
+        .map(|(_, source)| source)
+        .unwrap_or(OauthSource::None);
     let mut auth_message: Option<String> = None;
 
     let (state, account, authentication) = match database::get_account_state(&data_dir)? {
@@ -144,7 +159,9 @@ fn connection_status(app: &AppHandle) -> Result<ConnectionStatus, String> {
     };
 
     Ok(ConnectionStatus {
-        oauth_configured,
+        oauth_configured: oauth_source != OauthSource::None,
+        oauth_source,
+        builtin_client_available: builtin_oauth_config().is_some(),
         state,
         account,
         authentication,
@@ -176,6 +193,62 @@ fn store_client_credentials(
         .app_data_dir()
         .map_err(|error| error.to_string())?;
     database::save_oauth_config(&data_dir, client_id, client_secret)
+}
+
+/// The default client baked in at build time, if any. See build.rs.
+fn builtin_oauth_config() -> Option<oauth::OauthConfig> {
+    builtin_from(
+        option_env!("TIDY_BUILTIN_CLIENT_ID"),
+        option_env!("TIDY_BUILTIN_CLIENT_SECRET"),
+    )
+}
+
+fn builtin_from(
+    client_id: Option<&str>,
+    client_secret: Option<&str>,
+) -> Option<oauth::OauthConfig> {
+    match (client_id, client_secret) {
+        (Some(client_id), Some(client_secret))
+            if !client_id.is_empty() && !client_secret.is_empty() =>
+        {
+            Some(oauth::OauthConfig {
+                client_id: client_id.to_string(),
+                client_secret: client_secret.to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A client the user set up themselves wins over the built-in one.
+fn effective_oauth_config(
+    data_dir: &std::path::Path,
+) -> Result<Option<(oauth::OauthConfig, OauthSource)>, String> {
+    if let Some(config) = database::get_oauth_config(data_dir)? {
+        return Ok(Some((config, OauthSource::Custom)));
+    }
+    Ok(builtin_oauth_config().map(|config| (config, OauthSource::Builtin)))
+}
+
+/// Drops the user's own client so Tidy signs in with its built-in one.
+/// Only allowed while no account is connected, because a refresh token only
+/// works with the client that issued it.
+#[tauri::command]
+fn use_builtin_oauth_client(app: AppHandle) -> Result<(), String> {
+    if builtin_oauth_config().is_none() {
+        return Err("This build of Tidy has no built-in Google client.".to_string());
+    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    if matches!(
+        database::get_account_state(&data_dir)?,
+        AccountState::Connected(_)
+    ) {
+        return Err("Disconnect your account before switching Google clients.".to_string());
+    }
+    database::clear_oauth_config(&data_dir)
 }
 
 /// Opens one of the fixed Cloud Console pages for the setup wizard.
@@ -217,7 +290,7 @@ async fn begin_google_connect(
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    let config = database::get_oauth_config(&data_dir)?.ok_or_else(|| {
+    let (config, _) = effective_oauth_config(&data_dir)?.ok_or_else(|| {
         "Google OAuth is not configured yet. Add your OAuth client first.".to_string()
     })?;
 
@@ -360,7 +433,7 @@ pub(crate) fn access_token(app: &AppHandle) -> Result<TokenStatus, String> {
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    let config = database::get_oauth_config(&data_dir)?;
+    let config = effective_oauth_config(&data_dir)?.map(|(config, _)| config);
 
     let state = app.state::<AuthState>();
     {
@@ -459,6 +532,7 @@ pub fn run() {
             get_connection_status,
             save_oauth_configuration,
             open_setup_page,
+            use_builtin_oauth_client,
             import_oauth_client_json,
             import_oauth_client_file,
             find_downloaded_client_file,
@@ -468,4 +542,19 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tidy application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_client_needs_both_values() {
+        assert!(builtin_from(None, None).is_none());
+        assert!(builtin_from(Some("id-123"), None).is_none());
+        assert!(builtin_from(Some(""), Some("secret")).is_none());
+        let config = builtin_from(Some("id-123"), Some("secret")).expect("both values set");
+        assert_eq!(config.client_id, "id-123");
+        assert_eq!(config.client_secret, "secret");
+    }
 }

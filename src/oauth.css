@@ -151,8 +151,9 @@
 
 .hero-action-stack {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  column-gap: 14px;
 }
 
 .link-button {

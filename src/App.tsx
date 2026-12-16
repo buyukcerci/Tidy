@@ -6,7 +6,7 @@ import "./oauth.css";
 import { useConnection } from "./hooks/useConnection";
 import { AccountArea } from "./components/AccountArea";
 import { OAuthSetup } from "./components/OAuthSetup";
-import type { DisconnectOutcome } from "./lib/oauth";
+import { switchToBuiltinOauthClient, type DisconnectOutcome } from "./lib/oauth";
 import { displayAccountName } from "./lib/displayAccountName";
 
 type Page = "Dashboard" | "Scan" | "Review" | "History";
@@ -42,6 +42,39 @@ function App() {
       ? displayAccountName(status.account)
       : null;
   const disconnected = status?.state === "disconnected";
+  const oauthSource = status?.oauth_source ?? "none";
+  const builtinAvailable = status?.builtin_client_available ?? false;
+
+  async function switchToBuiltinClient() {
+    try {
+      await switchToBuiltinOauthClient();
+      setNotice(null);
+    } catch (error) {
+      setNotice(String(error));
+    } finally {
+      void connection.refresh();
+    }
+  }
+
+  // Bring-your-own client stays available as an advanced option, and lets
+  // someone on a custom client go back to the built-in one.
+  function clientChoice() {
+    if (oauthSource === "builtin") {
+      return (
+        <button className="link-button" type="button" onClick={() => setShowSetup(true)}>
+          Advanced: use your own Google client
+        </button>
+      );
+    }
+    if (oauthSource === "custom" && builtinAvailable) {
+      return (
+        <button className="link-button" type="button" onClick={switchToBuiltinClient}>
+          Use Tidy's built-in Google client
+        </button>
+      );
+    }
+    return null;
+  }
 
   useEffect(() => {
     invoke<HealthStatus>("health_check")
@@ -88,15 +121,21 @@ function App() {
     }
     if (status?.state === "disconnected") {
       return (
-        <button className="primary-action" type="button" onClick={connection.connect}>
-          Reconnect account <span>→</span>
-        </button>
+        <div className="hero-action-stack">
+          <button className="primary-action" type="button" onClick={connection.connect}>
+            Reconnect account <span>→</span>
+          </button>
+          {clientChoice()}
+        </div>
       );
     }
     return (
-      <button className="primary-action" type="button" onClick={connection.connect}>
-        Connect Google Drive <span>→</span>
-      </button>
+      <div className="hero-action-stack">
+        <button className="primary-action" type="button" onClick={connection.connect}>
+          Connect Google Drive <span>→</span>
+        </button>
+        {clientChoice()}
+      </div>
     );
   }
 

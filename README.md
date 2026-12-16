@@ -8,8 +8,30 @@ Secret Service provider such as KWallet or GNOME Keyring.
 
 ## Connecting Google Drive
 
-Tidy uses your own Google Cloud OAuth client, so nothing passes through a
-third-party server. The setup wizard in the app walks through it in about five
+### Builds with a default Google client
+
+A build can carry a Google OAuth client (Desktop app type), so users only press
+**Connect Google Drive**. The client is read at build time from your own
+machine and is never committed. Set one of these before building:
+
+```fish
+# fish: path to the JSON you downloaded from Google Cloud
+set -x TIDY_GOOGLE_CLIENT_FILE ~/Downloads/client_secret_XXXX.json
+npm run tauri build
+```
+
+or `TIDY_GOOGLE_CLIENT_ID` and `TIDY_GOOGLE_CLIENT_SECRET`. A file whose JSON has
+no `installed` section stops the build with a clear error. Builds without these
+variables have no default client and open the setup wizard below instead.
+
+If a user has saved their own client in the wizard, it takes priority. While
+disconnected they can switch back with "Use Tidy's built-in Google client".
+
+### Using your own client
+
+Tidy can also use your own Google Cloud OAuth client, so nothing passes through
+a third-party server. The setup wizard in the app (under "Advanced: use your own
+Google client" when a default client is built in) walks through it in about five
 minutes and opens each Google Cloud page for you:
 
 1. Create a project.
