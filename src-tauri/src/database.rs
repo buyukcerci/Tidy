@@ -1,6 +1,8 @@
 use rusqlite::{params, Connection};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::oauth::OauthConfig;
 
@@ -39,16 +41,40 @@ pub struct AccountRecord {
     pub auth_message: Option<String>,
 }
 
+/// Database files already migrated by this process. The window polls
+/// progress every few hundred milliseconds, and running the migrations (with
+/// their write attempts) on every open made those reads wait on a scan's
+/// writes.
+static MIGRATED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
 pub fn connect(data_dir: &Path) -> Result<Connection, String> {
     fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
     let database_path = data_dir.join("tidy.sqlite3");
-    let connection = Connection::open(database_path).map_err(|error| error.to_string())?;
+    // A file that was removed and created again needs its tables again.
+    let fresh = !database_path.exists();
+    let connection = Connection::open(&database_path).map_err(|error| error.to_string())?;
     // A running scan writes from its own connection while the window reads
     // progress, so a reader waits briefly instead of failing on a lock.
     connection
         .busy_timeout(std::time::Duration::from_secs(10))
         .map_err(|error| error.to_string())?;
-    apply_migrations(&connection)?;
+    // SQLite leaves foreign keys off unless every connection asks; the
+    // schema's ON DELETE CASCADE relies on them.
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .map_err(|error| error.to_string())?;
+
+    let migrated = MIGRATED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut migrated = migrated.lock().map_err(|error| error.to_string())?;
+    if fresh || !migrated.contains(&database_path) {
+        // Write-ahead logging lets the window read while a scan writes. The
+        // mode is stored in the file, so setting it once is enough.
+        connection
+            .pragma_update(None, "journal_mode", "WAL")
+            .map_err(|error| error.to_string())?;
+        apply_migrations(&connection)?;
+        migrated.insert(database_path);
+    }
     Ok(connection)
 }
 
@@ -332,6 +358,36 @@ mod tests {
         assert_eq!(result.schema_version, 6);
         assert!(data_dir.join("tidy.sqlite3").exists());
 
+        fs::remove_dir_all(data_dir).expect("test database should be removable");
+    }
+
+    #[test]
+    fn connections_use_wal_and_foreign_keys() {
+        let data_dir = temp_data_dir("pragmas");
+        let connection = connect(&data_dir).expect("database should open");
+        let mode: String = connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+
+        // A second connection skips the migrations but still enforces the
+        // schema's cascades.
+        let connection = connect(&data_dir).expect("database should open again");
+        connection
+            .execute_batch(
+                "INSERT INTO trash_batches (id, scan_id, status, started_at)
+                     VALUES (1, 1, 'completed', '2026-12-01T00:00:00Z');
+                 INSERT INTO trash_actions (batch_id, file_id, name, mime_type, reason)
+                     VALUES (1, 'f', 'f.txt', 'text/plain', 'large');
+                 DELETE FROM trash_batches;",
+            )
+            .unwrap();
+        let actions: i64 = connection
+            .query_row("SELECT COUNT(*) FROM trash_actions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(actions, 0);
+
+        drop(connection);
         fs::remove_dir_all(data_dir).expect("test database should be removable");
     }
 

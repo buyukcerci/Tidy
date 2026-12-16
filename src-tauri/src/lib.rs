@@ -147,8 +147,25 @@ struct DisconnectOutcome {
     keychain_cleared: bool,
 }
 
+/// Runs a command's work on a blocking worker. Sync Tauri commands run on
+/// the main thread, so anything that opens the database (which can wait up
+/// to its busy timeout while a scan writes) or talks to the keychain or
+/// Google would freeze the window meanwhile.
+async fn off_main_thread<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || work(&app))
+        .await
+        .map_err(|error| format!("background task failed: {error}"))?
+}
+
 #[tauri::command]
-fn health_check(app: AppHandle) -> Result<HealthStatus, String> {
+async fn health_check(app: AppHandle) -> Result<HealthStatus, String> {
+    off_main_thread(app, health_check_blocking).await
+}
+
+fn health_check_blocking(app: &AppHandle) -> Result<HealthStatus, String> {
     let data_dir = app
         .path()
         .app_data_dir()
@@ -233,17 +250,20 @@ fn connection_status(app: &AppHandle) -> Result<ConnectionStatus, String> {
 }
 
 #[tauri::command]
-fn save_oauth_configuration(
+async fn save_oauth_configuration(
     app: AppHandle,
     client_id: String,
     client_secret: String,
 ) -> Result<(), String> {
-    let client_id = client_id.trim();
-    let client_secret = client_secret.trim();
-    if client_id.len() < 5 || client_secret.is_empty() {
-        return Err("The provided OAuth client details are incomplete.".to_string());
-    }
-    store_client_credentials(&app, client_id, client_secret)
+    off_main_thread(app, move |app| {
+        let client_id = client_id.trim();
+        let client_secret = client_secret.trim();
+        if client_id.len() < 5 || client_secret.is_empty() {
+            return Err("The provided OAuth client details are incomplete.".to_string());
+        }
+        store_client_credentials(app, client_id, client_secret)
+    })
+    .await
 }
 
 fn store_client_credentials(
@@ -297,7 +317,11 @@ fn effective_oauth_config(
 /// Only allowed while no account is connected, because a refresh token only
 /// works with the client that issued it.
 #[tauri::command]
-fn use_builtin_oauth_client(app: AppHandle) -> Result<(), String> {
+async fn use_builtin_oauth_client(app: AppHandle) -> Result<(), String> {
+    off_main_thread(app, use_builtin_oauth_client_blocking).await
+}
+
+fn use_builtin_oauth_client_blocking(app: &AppHandle) -> Result<(), String> {
     if builtin_oauth_config().is_none() {
         return Err("This build of Tidy has no built-in Google client.".to_string());
     }
@@ -322,19 +346,25 @@ fn open_setup_page(page: setup::SetupPage) -> Result<(), String> {
 
 /// Saves a client from pasted or picked JSON text.
 #[tauri::command]
-fn import_oauth_client_json(app: AppHandle, text: String) -> Result<(), String> {
-    let credentials =
-        setup::parse_client_json(&text).map_err(|error| error.message().to_string())?;
-    store_client_credentials(&app, &credentials.client_id, &credentials.client_secret)
+async fn import_oauth_client_json(app: AppHandle, text: String) -> Result<(), String> {
+    off_main_thread(app, move |app| {
+        let credentials =
+            setup::parse_client_json(&text).map_err(|error| error.message().to_string())?;
+        store_client_credentials(app, &credentials.client_id, &credentials.client_secret)
+    })
+    .await
 }
 
 /// Saves a client from a file path, used for drag and drop and the
 /// Downloads suggestion.
 #[tauri::command]
-fn import_oauth_client_file(app: AppHandle, path: String) -> Result<(), String> {
-    let credentials = setup::read_client_file(std::path::Path::new(&path))
-        .map_err(|error| error.message().to_string())?;
-    store_client_credentials(&app, &credentials.client_id, &credentials.client_secret)
+async fn import_oauth_client_file(app: AppHandle, path: String) -> Result<(), String> {
+    off_main_thread(app, move |app| {
+        let credentials = setup::read_client_file(std::path::Path::new(&path))
+            .map_err(|error| error.message().to_string())?;
+        store_client_credentials(app, &credentials.client_id, &credentials.client_secret)
+    })
+    .await
 }
 
 /// Looks for a freshly downloaded Desktop client file in Downloads.
@@ -704,13 +734,15 @@ impl restore::RestoreTarget for LiveSource {
 /// Starts a read-only scan of the connected account's Drive in the
 /// background. Progress is read with get_scan_progress.
 #[tauri::command]
-fn start_drive_scan(
-    app: AppHandle,
-    state: State<'_, ScanState>,
-    trash_state: State<'_, TrashState>,
-    restore_state: State<'_, RestoreState>,
-    work_lock: State<'_, DriveWorkLock>,
-) -> Result<(), String> {
+async fn start_drive_scan(app: AppHandle) -> Result<(), String> {
+    off_main_thread(app, start_drive_scan_blocking).await
+}
+
+fn start_drive_scan_blocking(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<ScanState>();
+    let trash_state = app.state::<TrashState>();
+    let restore_state = app.state::<RestoreState>();
+    let work_lock = app.state::<DriveWorkLock>();
     let data_dir = app
         .path()
         .app_data_dir()
@@ -791,10 +823,12 @@ fn stop_scan_and_wait(app: &AppHandle, limit: Duration) -> bool {
 }
 
 #[tauri::command]
-fn get_scan_progress(
-    app: AppHandle,
-    state: State<'_, ScanState>,
-) -> Result<ScanProgressView, String> {
+async fn get_scan_progress(app: AppHandle) -> Result<ScanProgressView, String> {
+    off_main_thread(app, get_scan_progress_blocking).await
+}
+
+fn get_scan_progress_blocking(app: &AppHandle) -> Result<ScanProgressView, String> {
+    let state = app.state::<ScanState>();
     let data_dir = app
         .path()
         .app_data_dir()
@@ -851,14 +885,15 @@ async fn get_review_queue(app: AppHandle) -> Result<Option<review::ReviewQueue>,
 /// Moves the files the user confirmed in the review queue to Drive's trash,
 /// in the background. Progress is read with get_trash_status.
 #[tauri::command]
-fn start_trash(
-    app: AppHandle,
-    items: Vec<trash::TrashItem>,
-    state: State<'_, TrashState>,
-    scan_state: State<'_, ScanState>,
-    restore_state: State<'_, RestoreState>,
-    work_lock: State<'_, DriveWorkLock>,
-) -> Result<i64, String> {
+async fn start_trash(app: AppHandle, items: Vec<trash::TrashItem>) -> Result<i64, String> {
+    off_main_thread(app, move |app| start_trash_blocking(app, &items)).await
+}
+
+fn start_trash_blocking(app: &AppHandle, items: &[trash::TrashItem]) -> Result<i64, String> {
+    let state = app.state::<TrashState>();
+    let scan_state = app.state::<ScanState>();
+    let restore_state = app.state::<RestoreState>();
+    let work_lock = app.state::<DriveWorkLock>();
     let data_dir = app
         .path()
         .app_data_dir()
@@ -882,7 +917,7 @@ fn start_trash(
     if state.running.swap(true, Ordering::SeqCst) {
         return Err("Tidy is already moving files to the trash.".to_string());
     }
-    let (batch_id, total) = match trash::prepare(&connection, &items) {
+    let (batch_id, total) = match trash::prepare(&connection, items) {
         Ok(prepared) => prepared,
         Err(error) => {
             state.running.store(false, Ordering::SeqCst);
@@ -949,10 +984,12 @@ fn stop_trash_and_wait(app: &AppHandle, limit: Duration) -> bool {
 }
 
 #[tauri::command]
-fn get_trash_status(
-    app: AppHandle,
-    state: State<'_, TrashState>,
-) -> Result<TrashStatusView, String> {
+async fn get_trash_status(app: AppHandle) -> Result<TrashStatusView, String> {
+    off_main_thread(app, get_trash_status_blocking).await
+}
+
+fn get_trash_status_blocking(app: &AppHandle) -> Result<TrashStatusView, String> {
+    let state = app.state::<TrashState>();
     let data_dir = app
         .path()
         .app_data_dir()
@@ -1012,14 +1049,15 @@ async fn get_history_batch(
 /// Puts files Tidy moved back out of Drive's trash, after the user confirms,
 /// in the background. Progress is read with get_restore_status.
 #[tauri::command]
-fn start_restore(
-    app: AppHandle,
-    scope: restore::RestoreScope,
-    state: State<'_, RestoreState>,
-    scan_state: State<'_, ScanState>,
-    trash_state: State<'_, TrashState>,
-    work_lock: State<'_, DriveWorkLock>,
-) -> Result<i64, String> {
+async fn start_restore(app: AppHandle, scope: restore::RestoreScope) -> Result<i64, String> {
+    off_main_thread(app, move |app| start_restore_blocking(app, scope)).await
+}
+
+fn start_restore_blocking(app: &AppHandle, scope: restore::RestoreScope) -> Result<i64, String> {
+    let state = app.state::<RestoreState>();
+    let scan_state = app.state::<ScanState>();
+    let trash_state = app.state::<TrashState>();
+    let work_lock = app.state::<DriveWorkLock>();
     let data_dir = app
         .path()
         .app_data_dir()
@@ -1108,10 +1146,12 @@ fn stop_restore_and_wait(app: &AppHandle, limit: Duration) -> bool {
 }
 
 #[tauri::command]
-fn get_restore_status(
-    app: AppHandle,
-    state: State<'_, RestoreState>,
-) -> Result<RestoreStatusView, String> {
+async fn get_restore_status(app: AppHandle) -> Result<RestoreStatusView, String> {
+    off_main_thread(app, get_restore_status_blocking).await
+}
+
+fn get_restore_status_blocking(app: &AppHandle) -> Result<RestoreStatusView, String> {
+    let state = app.state::<RestoreState>();
     let data_dir = app
         .path()
         .app_data_dir()

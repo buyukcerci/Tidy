@@ -689,6 +689,9 @@ mod tests {
     fn database() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
         connection
+            .pragma_update(None, "foreign_keys", true)
+            .unwrap();
+        connection
             .execute_batch(include_str!("../migrations/001_initial.sql"))
             .unwrap();
         connection
