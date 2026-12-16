@@ -12,7 +12,9 @@ use database::{AccountRecord, AccountState};
 use oauth::{OAuthError, OAUTH_SERVICE};
 
 pub struct AuthState {
-    cancel: Arc<AtomicBool>,
+    // One flag per sign-in attempt. Starting a new attempt cancels the old
+    // one, so an abandoned browser tab cannot finish a stale flow later.
+    cancel: Mutex<Arc<AtomicBool>>,
     access_token: Mutex<Option<AccessTokenEntry>>,
 }
 
@@ -181,13 +183,17 @@ async fn begin_google_connect(
         "Google OAuth is not configured yet. Add your OAuth client first.".to_string()
     })?;
 
-    state.cancel.store(false, Ordering::SeqCst);
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut current = state.cancel.lock().map_err(|error| error.to_string())?;
+        current.store(true, Ordering::SeqCst);
+        *current = cancel.clone();
+    }
     *state
         .access_token
         .lock()
         .map_err(|error| error.to_string())? = None;
 
-    let cancel = state.cancel.clone();
     let flow = tauri::async_runtime::spawn_blocking(move || oauth::run_flow(&config, cancel));
 
     let result = match flow.await {
@@ -228,7 +234,11 @@ async fn begin_google_connect(
 
 #[tauri::command]
 fn cancel_google_connect(state: State<'_, AuthState>) -> Result<(), String> {
-    state.cancel.store(true, Ordering::SeqCst);
+    state
+        .cancel
+        .lock()
+        .map_err(|error| error.to_string())?
+        .store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -376,7 +386,7 @@ fn oauth_error_message(error: OAuthError) -> String {
 pub fn run() {
     tauri::Builder::default()
         .manage(AuthState {
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             access_token: Mutex::new(None),
         })
         .plugin(tauri_plugin_opener::init())
