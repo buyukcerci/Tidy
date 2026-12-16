@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { BackToTop } from "./BackToTop";
 import { formatBytes, formatCount, openInDrive } from "../lib/scan";
 import { openDriveTrash } from "../lib/review";
 import {
@@ -298,6 +299,10 @@ export function HistoryPage({
         Undo reads each file from Drive first. It only puts back files Tidy moved and you still own. Files put back
         show up in the review queue again after your next scan.
       </p>
+
+      <div className="review-dock history-dock">
+        <BackToTop />
+      </div>
 
       {pending ? (
         <UndoDialog pending={pending} starting={starting} onCancel={() => setPending(null)} onConfirm={confirmRestore} />

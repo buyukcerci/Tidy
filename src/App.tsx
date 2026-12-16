@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ScrollAreaContext } from "./lib/scrollArea";
 import { invoke } from "@tauri-apps/api/core";
 import tidyIcon from "./assets/tidy-icon.png";
 import "./App.css";
@@ -53,6 +54,12 @@ const pages: { name: Page; label: string; icon: Page; summary: string; emptyTitl
 
 function App() {
   const [activePage, setActivePage] = useState<Page>("Dashboard");
+  const [scrollArea, setScrollArea] = useState<HTMLDivElement | null>(null);
+
+  // Each page opens at its top, since the content area keeps its own scroll.
+  useEffect(() => {
+    scrollArea?.scrollTo({ top: 0 });
+  }, [activePage, scrollArea]);
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [showSetup, setShowSetup] = useState(false);
@@ -222,67 +229,71 @@ function App() {
           />
         </header>
 
-        {notice ? (
-          <div className="notice-banner" role="status">
-            <span>{notice}</span>
-            <button type="button" onClick={() => setNotice(null)}>
-              Dismiss
-            </button>
-          </div>
-        ) : null}
+        <div className="page-scroll" ref={setScrollArea}>
+          <ScrollAreaContext.Provider value={scrollArea}>
+            {notice ? (
+              <div className="notice-banner" role="status">
+                <span>{notice}</span>
+                <button type="button" onClick={() => setNotice(null)}>
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
 
-        {status?.auth_message ? (
-          <div className="notice-banner notice-banner-info" role="status">
-            <span>{status.auth_message}</span>
-          </div>
-        ) : null}
+            {status?.auth_message ? (
+              <div className="notice-banner notice-banner-info" role="status">
+                <span>{status.auth_message}</span>
+              </div>
+            ) : null}
 
-        {activePage === "Dashboard" ? (
-          <Dashboard
-            health={health}
-            healthError={healthError}
-            connectedName={connectedName}
-            disconnected={disconnected}
-            heroAction={heroAction()}
-            onOpenScan={() => setActivePage("Scan")}
-          />
-        ) : activePage === "Scan" ? (
-          <ScanPage
-            connected={status?.state === "connected"}
-            icon={<NavIcon name="Scan" />}
-            onScanEnded={refreshConnection}
-            onReconnect={connection.connect}
-            reconnecting={connection.connecting}
-            onOpenReview={() => setActivePage("Review")}
-          />
-        ) : activePage === "Review" ? (
-          <ReviewPage
-            connected={status?.state === "connected"}
-            icon={<NavIcon name="Review" />}
-            onOpenScan={() => setActivePage("Scan")}
-            onReconnect={connection.connect}
-            reconnecting={connection.connecting}
-          />
-        ) : activePage === "History" ? (
-          <HistoryPage
-            connected={status?.state === "connected"}
-            icon={<NavIcon name="History" />}
-            onOpenReview={() => setActivePage("Review")}
-            onReconnect={connection.connect}
-            reconnecting={connection.connecting}
-          />
-        ) : (
-          <div className="empty-page">
-            <section className="empty-state">
-              <span className="empty-icon" aria-hidden="true">
-                <NavIcon name={currentPage.icon} />
-              </span>
-              <h1>{currentPage.emptyTitle}</h1>
-              <p>{currentPage.summary}</p>
-              <span className="soon-pill">Coming in a later version</span>
-            </section>
-          </div>
-        )}
+            {activePage === "Dashboard" ? (
+              <Dashboard
+                health={health}
+                healthError={healthError}
+                connectedName={connectedName}
+                disconnected={disconnected}
+                heroAction={heroAction()}
+                onOpenScan={() => setActivePage("Scan")}
+              />
+            ) : activePage === "Scan" ? (
+              <ScanPage
+                connected={status?.state === "connected"}
+                icon={<NavIcon name="Scan" />}
+                onScanEnded={refreshConnection}
+                onReconnect={connection.connect}
+                reconnecting={connection.connecting}
+                onOpenReview={() => setActivePage("Review")}
+              />
+            ) : activePage === "Review" ? (
+              <ReviewPage
+                connected={status?.state === "connected"}
+                icon={<NavIcon name="Review" />}
+                onOpenScan={() => setActivePage("Scan")}
+                onReconnect={connection.connect}
+                reconnecting={connection.connecting}
+              />
+            ) : activePage === "History" ? (
+              <HistoryPage
+                connected={status?.state === "connected"}
+                icon={<NavIcon name="History" />}
+                onOpenReview={() => setActivePage("Review")}
+                onReconnect={connection.connect}
+                reconnecting={connection.connecting}
+              />
+            ) : (
+              <div className="empty-page">
+                <section className="empty-state">
+                  <span className="empty-icon" aria-hidden="true">
+                    <NavIcon name={currentPage.icon} />
+                  </span>
+                  <h1>{currentPage.emptyTitle}</h1>
+                  <p>{currentPage.summary}</p>
+                  <span className="soon-pill">Coming in a later version</span>
+                </section>
+              </div>
+            )}
+          </ScrollAreaContext.Provider>
+        </div>
       </main>
 
       {showSetup ? (

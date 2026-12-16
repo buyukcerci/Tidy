@@ -29,13 +29,13 @@ button {
   font: inherit;
 }
 
+/* The sidebar and the top bar stay put. Only .page-scroll scrolls. */
 .app-shell {
   display: flex;
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
   max-width: 100vw;
-  /* clip, unlike hidden, doesn't make a scroll box, so sticky bars work. */
-  overflow-x: hidden;
-  overflow-x: clip;
+  overflow: hidden;
   background: #f8fafd;
 }
 
@@ -47,6 +47,7 @@ button {
   padding: 20px 16px 18px;
   border-right: 1px solid #e1e5ea;
   background: #fff;
+  overflow-y: auto;
 }
 
 .brand {
@@ -199,10 +200,24 @@ button {
 }
 
 .main-content {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.topbar {
+  flex: 0 0 auto;
+}
+
+.page-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-x: hidden;
-  overflow-x: clip;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .topbar {
@@ -581,11 +596,15 @@ button {
 
 @media (max-width: 760px) {
   .app-shell {
-    display: block;
+    flex-direction: column;
   }
 
   .sidebar {
+    flex: 0 0 auto;
     width: 100%;
+    overflow-y: visible;
+    border-right: 0;
+    border-bottom: 1px solid #e1e5ea;
     padding: 14px 12px 10px;
   }
 
