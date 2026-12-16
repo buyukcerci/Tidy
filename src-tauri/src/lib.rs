@@ -1218,7 +1218,6 @@ pub fn run() {
             progress: Arc::new(Mutex::new(None)),
         })
         .manage(DriveWorkLock(Mutex::new(())))
-        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir().map_err(|error| {
                 std::io::Error::new(std::io::ErrorKind::Other, error.to_string())
