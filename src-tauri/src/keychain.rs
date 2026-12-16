@@ -71,4 +71,19 @@ mod tests {
         );
         assert!(message.contains("credentials"));
     }
+
+    // Needs a real keychain (macOS Keychain, Windows Credential Manager or a
+    // Secret Service such as KWallet or GNOME Keyring), so it is not run by
+    // default: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn token_survives_a_fresh_entry() {
+        let service = "com.buyukcerci.tidy.test";
+        let username = "google:keychain-round-trip";
+        store_refresh_token(service, username, "token-value").expect("token should store");
+        let loaded = load_refresh_token(service, username).expect("token should load");
+        delete_refresh_token(service, username).expect("token should delete");
+        assert_eq!(loaded.as_deref(), Some("token-value"));
+        assert_eq!(load_refresh_token(service, username).unwrap(), None);
+    }
 }
