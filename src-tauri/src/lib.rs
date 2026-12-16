@@ -1,3 +1,4 @@
+mod account;
 mod database;
 mod drive;
 mod keychain;
@@ -50,6 +51,16 @@ pub struct RestoreState {
     cancel: Mutex<Arc<AtomicBool>>,
     running: Arc<AtomicBool>,
     progress: Arc<Mutex<Option<restore::RestoreProgress>>>,
+}
+
+/// Clears a running flag when the worker thread ends, also when it panics,
+/// so a crash cannot leave Tidy thinking a scan or a move is still going.
+struct RunningGuard(Arc<AtomicBool>);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Held while a scan, a batch of trash moves or an undo is being started, so
@@ -364,30 +375,41 @@ async fn begin_google_connect(
         Err(join_error) => return Err(format!("sign-in task failed: {join_error}")),
     };
 
-    // Signing in with a different Google account replaces the single account
-    // row. Revoke and remove the previous account's token so it is not left
-    // behind in the keychain with nothing pointing at it.
-    if let AccountState::Connected(previous) | AccountState::Disconnected(previous) =
-        database::get_account_state(&data_dir)?
-    {
-        if previous.subject_id != result.identity.subject_id {
-            // Scan results and the record of moves belong to the previous
-            // account's Drive.
-            let connection = database::connect(&data_dir)?;
-            scan::clear_all(&connection).map_err(|error| error.to_string())?;
-            restore::clear_all(&connection).map_err(|error| error.to_string())?;
-            trash::clear_all(&connection).map_err(|error| error.to_string())?;
-            let previous_username = oauth::keychain_username(&previous.subject_id);
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                forget_refresh_token(&previous_username)
-            })
-            .await;
-        }
-    }
+    let account = AccountRecord {
+        subject_id: result.identity.subject_id.clone(),
+        email: result.identity.email.clone(),
+        display_name: result.identity.display_name.clone(),
+        status: "connected".to_string(),
+        auth_state: "connected".to_string(),
+        auth_message: None,
+    };
 
-    let username = oauth::keychain_username(&result.identity.subject_id);
-    keychain::store_refresh_token(OAUTH_SERVICE, &username, &result.refresh_token)
-        .map_err(|error| error.to_string())?;
+    // Signing in with a different Google account replaces the single account
+    // row. A scan, move or undo of the previous account is stopped first and
+    // nothing new can start meanwhile, because they share the access token
+    // below and would otherwise carry on against the new account.
+    let switch_app = app.clone();
+    let refresh_token = result.refresh_token;
+    let subject_id = account.subject_id.clone();
+    let email = account.email.clone();
+    let display_name = account.display_name.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let work_lock = switch_app.state::<DriveWorkLock>();
+        let _work = work_lock.0.lock().map_err(|error| error.to_string())?;
+        account::finish_sign_in(
+            &data_dir,
+            &account::NewSignIn {
+                subject_id: &subject_id,
+                email,
+                display_name,
+                refresh_token: &refresh_token,
+            },
+            &mut KeychainCredentials,
+            &mut || stop_drive_work_and_wait(&switch_app, Duration::from_secs(15)),
+        )
+    })
+    .await
+    .map_err(|error| format!("sign-in task failed: {error}"))??;
 
     *state
         .access_token
@@ -397,21 +419,6 @@ async fn begin_google_connect(
         expires_at: Instant::now()
             + Duration::from_secs(result.access_token_expires_in.saturating_sub(30)),
     });
-
-    let account = AccountRecord {
-        subject_id: result.identity.subject_id,
-        email: result.identity.email,
-        display_name: result.identity.display_name,
-        status: "connected".to_string(),
-        auth_state: "connected".to_string(),
-        auth_message: None,
-    };
-    database::set_account_connected(
-        &data_dir,
-        &account.subject_id,
-        account.email.clone(),
-        account.display_name.clone(),
-    )?;
 
     Ok(account)
 }
@@ -456,11 +463,18 @@ fn disconnect_account(
         AccountState::NoAccount => return Err("No account is connected.".to_string()),
     };
 
-    // A running scan or batch of moves is stopped first so it cannot write
-    // after the account's data is erased.
-    stop_scan_and_wait(app, Duration::from_secs(15));
-    stop_trash_and_wait(app, Duration::from_secs(15));
-    stop_restore_and_wait(app, Duration::from_secs(15));
+    // A running scan, move or undo is stopped first so it cannot write after
+    // the account's data is erased. A Drive request can outlast the wait;
+    // then nothing is revoked or erased yet and the user tries again, and
+    // nothing new can start meanwhile.
+    let work_lock = app.state::<DriveWorkLock>();
+    let _work = work_lock.0.lock().map_err(|error| error.to_string())?;
+    if !stop_drive_work_and_wait(app, Duration::from_secs(15)) {
+        return Err(
+            "Tidy is still finishing a Drive request. Try disconnecting again in a moment."
+                .to_string(),
+        );
+    }
 
     let (revoked, keychain_cleared) = forget_refresh_token(&oauth::keychain_username(&subject_id));
 
@@ -479,6 +493,34 @@ fn disconnect_account(
         revoked,
         keychain_cleared,
     })
+}
+
+/// The real keychain and Google's revoke endpoint. Blocking.
+struct KeychainCredentials;
+
+impl account::Credentials for KeychainCredentials {
+    fn store(&mut self, username: &str, refresh_token: &str) -> Result<(), String> {
+        keychain::store_refresh_token(OAUTH_SERVICE, username, refresh_token)
+            .map_err(|error| error.to_string())
+    }
+    fn delete(&mut self, username: &str) {
+        let _ = keychain::delete_refresh_token(OAUTH_SERVICE, username);
+    }
+    fn revoke(&mut self, token: &str) {
+        let _ = oauth::revoke_token(token);
+    }
+    fn forget(&mut self, username: &str) {
+        forget_refresh_token(username);
+    }
+}
+
+/// Stops any scan, move or undo and waits for them. True when none is
+/// running any more. Blocking.
+fn stop_drive_work_and_wait(app: &AppHandle, limit: Duration) -> bool {
+    let scan = stop_scan_and_wait(app, limit);
+    let trash = stop_trash_and_wait(app, limit);
+    let restore = stop_restore_and_wait(app, limit);
+    scan && trash && restore
 }
 
 /// Revokes the stored refresh token with Google, then removes it from the
@@ -713,6 +755,7 @@ fn start_drive_scan(
         force_refresh: false,
     };
     std::thread::spawn(move || {
+        let _running = RunningGuard(running);
         // The outcome, including any error, is saved in scan_runs.
         let _ = scan::run_scan(
             &connection,
@@ -721,7 +764,6 @@ fn start_drive_scan(
             &progress,
             &scan::interruptible_sleep,
         );
-        running.store(false, Ordering::SeqCst);
     });
     Ok(())
 }
@@ -736,7 +778,7 @@ fn cancel_drive_scan(state: State<'_, ScanState>) -> Result<(), String> {
     Ok(())
 }
 
-fn stop_scan_and_wait(app: &AppHandle, limit: Duration) {
+fn stop_scan_and_wait(app: &AppHandle, limit: Duration) -> bool {
     let state = app.state::<ScanState>();
     if let Ok(cancel) = state.cancel.lock() {
         cancel.store(true, Ordering::SeqCst);
@@ -745,6 +787,7 @@ fn stop_scan_and_wait(app: &AppHandle, limit: Duration) {
     while state.running.load(Ordering::SeqCst) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
+    !state.running.load(Ordering::SeqCst)
 }
 
 #[tauri::command]
@@ -866,6 +909,7 @@ fn start_trash(
         force_refresh: false,
     };
     std::thread::spawn(move || {
+        let _running = RunningGuard(running);
         // The outcome of every file is saved in trash_actions.
         if let Err(error) = trash::run_batch(
             &connection,
@@ -877,7 +921,6 @@ fn start_trash(
         ) {
             let _ = trash::abort_batch(&connection, batch_id, &error.to_string());
         }
-        running.store(false, Ordering::SeqCst);
     });
     Ok(batch_id)
 }
@@ -893,7 +936,7 @@ fn cancel_trash(state: State<'_, TrashState>) -> Result<(), String> {
     Ok(())
 }
 
-fn stop_trash_and_wait(app: &AppHandle, limit: Duration) {
+fn stop_trash_and_wait(app: &AppHandle, limit: Duration) -> bool {
     let state = app.state::<TrashState>();
     if let Ok(cancel) = state.cancel.lock() {
         cancel.store(true, Ordering::SeqCst);
@@ -902,6 +945,7 @@ fn stop_trash_and_wait(app: &AppHandle, limit: Duration) {
     while state.running.load(Ordering::SeqCst) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
+    !state.running.load(Ordering::SeqCst)
 }
 
 #[tauri::command]
@@ -1024,6 +1068,7 @@ fn start_restore(
         force_refresh: false,
     };
     std::thread::spawn(move || {
+        let _running = RunningGuard(running);
         // The outcome of every file is saved in restore_actions.
         if let Err(error) = restore::run_restore(
             &connection,
@@ -1035,7 +1080,6 @@ fn start_restore(
         ) {
             let _ = restore::abort_restore(&connection, restore_id, &error.to_string());
         }
-        running.store(false, Ordering::SeqCst);
     });
     Ok(restore_id)
 }
@@ -1051,7 +1095,7 @@ fn cancel_restore(state: State<'_, RestoreState>) -> Result<(), String> {
     Ok(())
 }
 
-fn stop_restore_and_wait(app: &AppHandle, limit: Duration) {
+fn stop_restore_and_wait(app: &AppHandle, limit: Duration) -> bool {
     let state = app.state::<RestoreState>();
     if let Ok(cancel) = state.cancel.lock() {
         cancel.store(true, Ordering::SeqCst);
@@ -1060,6 +1104,7 @@ fn stop_restore_and_wait(app: &AppHandle, limit: Duration) {
     while state.running.load(Ordering::SeqCst) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
+    !state.running.load(Ordering::SeqCst)
 }
 
 #[tauri::command]

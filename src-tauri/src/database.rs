@@ -144,6 +144,7 @@ pub fn get_account_state(data_dir: &Path) -> Result<AccountState, String> {
     }
 }
 
+#[cfg(test)]
 pub fn set_account_connected(
     data_dir: &Path,
     subject_id: &str,
@@ -151,6 +152,15 @@ pub fn set_account_connected(
     display_name: Option<String>,
 ) -> Result<(), String> {
     let connection = connect(data_dir)?;
+    upsert_connected_account(&connection, subject_id, email, display_name)
+}
+
+fn upsert_connected_account(
+    connection: &Connection,
+    subject_id: &str,
+    email: Option<String>,
+    display_name: Option<String>,
+) -> Result<(), String> {
     connection
         .execute(
             "INSERT INTO account
@@ -168,6 +178,30 @@ pub fn set_account_connected(
         )
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// Makes `subject_id` the connected account. With `clear_previous_data`,
+/// the scan results and the record of moves, which belong to the previous
+/// account's Drive, are removed in the same transaction, so a failure leaves
+/// either the old account with its data or the new one with none.
+pub fn replace_account(
+    data_dir: &Path,
+    subject_id: &str,
+    email: Option<String>,
+    display_name: Option<String>,
+    clear_previous_data: bool,
+) -> Result<(), String> {
+    let connection = connect(data_dir)?;
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    if clear_previous_data {
+        crate::scan::clear_all(&transaction).map_err(|error| error.to_string())?;
+        crate::restore::clear_all(&transaction).map_err(|error| error.to_string())?;
+        crate::trash::clear_all(&transaction).map_err(|error| error.to_string())?;
+    }
+    upsert_connected_account(&transaction, subject_id, email, display_name)?;
+    transaction.commit().map_err(|error| error.to_string())
 }
 
 pub fn mark_account_disconnected(data_dir: &Path) -> Result<(), String> {

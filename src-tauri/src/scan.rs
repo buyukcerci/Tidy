@@ -195,6 +195,12 @@ fn scan_pages<S: ScanSource>(
         Interrupted::Done(quota) => quota,
         Interrupted::Cancelled => return Ok(None),
     };
+    // A Drive request can outlast the wait when the account is disconnected
+    // or switched, so nothing it returned is written once the scan is
+    // cancelled.
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     save_quota(connection, scan_id, &quota)?;
 
     let mut page_token: Option<String> = None;
@@ -208,6 +214,9 @@ fn scan_pages<S: ScanSource>(
             Interrupted::Done(page) => page,
             Interrupted::Cancelled => return Ok(None),
         };
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
         files_seen += save_page(connection, scan_id, &page)?;
         pages += 1;
         if let Ok(mut guard) = progress.lock() {
@@ -956,6 +965,32 @@ mod tests {
             "cancelled"
         );
         assert_eq!(summary(&connection, NOW).unwrap().unwrap().files, 1);
+    }
+
+    #[test]
+    fn a_page_that_arrives_after_cancel_is_not_saved() {
+        // Disconnecting erases the data while a Drive request may still be
+        // out. The last page coming back after that must not complete the
+        // scan and leave its files behind.
+        static CANCEL: AtomicBool = AtomicBool::new(false);
+        let connection = database();
+        let mut source = FakeSource::new(vec![page(
+            vec![file("late", "late.txt", 1, None, RECENT)],
+            None,
+        )]);
+        source.cancel_after_pages = Some((0, &CANCEL));
+        assert_eq!(
+            run(&connection, &mut source, &CANCEL).unwrap(),
+            ScanOutcome::Cancelled
+        );
+        let files: i64 = connection
+            .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(files, 0);
+        assert_eq!(
+            latest_run(&connection).unwrap().unwrap().status,
+            "cancelled"
+        );
     }
 
     #[test]
