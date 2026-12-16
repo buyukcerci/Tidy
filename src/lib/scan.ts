@@ -9,6 +9,8 @@ export type ScanRunInfo = {
   finished_at: string | null;
   files_seen: number;
   error_message: string | null;
+  /** A fixed reason the window acts on, such as "missing_scope". */
+  error_code: string | null;
 };
 
 export type LiveProgress = {

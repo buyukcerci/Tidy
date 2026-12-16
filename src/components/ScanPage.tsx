@@ -11,6 +11,7 @@ import {
   type DuplicateSet,
   type FileItem,
   type ScanProgressView,
+  type ScanRunInfo,
   type ScanSummary,
 } from "../lib/scan";
 
@@ -19,7 +20,10 @@ const POLL_MS = 700;
 type ListName = "duplicates" | "large" | "unused";
 
 /** True when Google refused the scan because the sign-in has no Drive permission. */
-function needsDrivePermission(message: string | null | undefined): boolean {
+function needsDrivePermission(run: ScanRunInfo): boolean {
+  if (run.error_code) return run.error_code === "missing_scope";
+  // Scans saved before Tidy recorded a code only have the message.
+  const message = run.error_message;
   if (!message) return false;
   return (
     message.includes("permission to read your Drive") ||
@@ -150,7 +154,7 @@ export function ScanPage({
   const permissionProblem =
     failedRun !== null &&
     failedRun.id !== reconnectedAfter &&
-    needsDrivePermission(failedRun.error_message);
+    needsDrivePermission(failedRun);
   const reconnectButton = (
     <button
       className="primary-action scan-start"

@@ -619,6 +619,7 @@ mod tests {
             include_str!("../migrations/001_initial.sql"),
             include_str!("../migrations/004_drive_scan.sql"),
             include_str!("../migrations/005_trash_actions.sql"),
+            include_str!("../migrations/007_scan_error_code.sql"),
         ] {
             connection.execute_batch(migration).unwrap();
         }
@@ -878,6 +879,7 @@ mod tests {
             vec![DriveError::Retryable {
                 status: 429,
                 message: "slow down".to_string(),
+                retry_after: None,
             }],
         );
         assert_eq!(

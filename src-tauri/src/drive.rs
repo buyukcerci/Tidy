@@ -19,7 +19,7 @@ const PAGE_SIZE: &str = "1000";
 /// Only files the user owns count against their storage and can be cleaned
 /// up by them, so the scan leaves out files others shared with them.
 const FILES_QUERY: &str = "trashed = false and 'me' in owners";
-const FILE_FIELDS: &str = "nextPageToken,incompleteSearch,files(id,name,mimeType,size,\
+const FILE_FIELDS: &str = "nextPageToken,files(id,name,mimeType,size,\
 quotaBytesUsed,md5Checksum,createdTime,modifiedTime,viewedByMeTime,parents,ownedByMe,shared)";
 
 /// The details read again just before a file is moved to the trash, to make
@@ -27,6 +27,10 @@ quotaBytesUsed,md5Checksum,createdTime,modifiedTime,viewedByMeTime,parents,owned
 const CHECK_FIELDS: &str = "id,name,mimeType,ownedByMe,trashed,md5Checksum,size,modifiedTime";
 
 pub const FOLDER_MIME_TYPE: &str = "application/vnd.google-apps.folder";
+
+/// The longest wait Tidy honours from a Retry-After header, so a bad value
+/// cannot stall a scan for hours.
+pub const MAX_RETRY_AFTER_SECS: u64 = 120;
 
 /// How many times one request is retried after a rate limit or a server
 /// error before the scan gives up.
@@ -83,6 +87,8 @@ pub enum DriveError {
     Retryable {
         status: u16,
         message: String,
+        /// Seconds from the Retry-After header, when Google sent one.
+        retry_after: Option<u64>,
     },
     /// Anything else, such as the Drive API being turned off in the Google
     /// Cloud project or a missing permission.
@@ -103,7 +109,10 @@ impl std::fmt::Display for DriveError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unauthorized => formatter.write_str("Google did not accept the sign-in"),
-            Self::Retryable { status, message } | Self::Fatal { status, message } => {
+            Self::Retryable {
+                status, message, ..
+            }
+            | Self::Fatal { status, message } => {
                 write!(formatter, "Google Drive returned HTTP {status}: {message}")
             }
             Self::Network(message) => write!(formatter, "could not reach Google Drive: {message}"),
@@ -335,8 +344,16 @@ pub fn classify_error(status: u16, body: &str) -> DriveError {
 
     match status {
         401 => DriveError::Unauthorized,
-        429 | 500 | 502 | 503 | 504 => DriveError::Retryable { status, message },
-        403 if rate_limited => DriveError::Retryable { status, message },
+        429 | 500 | 502 | 503 | 504 => DriveError::Retryable {
+            status,
+            message,
+            retry_after: None,
+        },
+        403 if rate_limited => DriveError::Retryable {
+            status,
+            message,
+            retry_after: None,
+        },
         403 if missing_scope => DriveError::MissingScope,
         _ => DriveError::Fatal { status, message },
     }
@@ -354,6 +371,25 @@ fn clean_message(message: &str) -> String {
 
 /// Wait before retry number `attempt` (starting at 0): 1s, 2s, 4s ... up to
 /// 32s, plus up to a second of jitter so parallel clients spread out.
+/// Reads a Retry-After value given in seconds. The HTTP-date form is left
+/// to the normal growing wait.
+pub fn parse_retry_after(value: &str) -> Option<u64> {
+    value.trim().parse::<u64>().ok()
+}
+
+fn with_retry_after(error: DriveError, seconds: Option<u64>) -> DriveError {
+    match error {
+        DriveError::Retryable {
+            status, message, ..
+        } => DriveError::Retryable {
+            status,
+            message,
+            retry_after: seconds,
+        },
+        other => other,
+    }
+}
+
 pub fn backoff_delay(attempt: u32, jitter_millis: u64) -> Duration {
     let base = 1u64 << attempt.min(5);
     Duration::from_millis(base * 1000 + jitter_millis.min(999))
@@ -390,13 +426,21 @@ impl DriveClient {
         let response =
             sent.map_err(|error| DriveError::Network(error.without_url().to_string()))?;
         let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_retry_after);
         let body = response
             .bytes()
             .map_err(|error| DriveError::Network(error.without_url().to_string()))?;
         if (200..300).contains(&status) {
             Ok(body.to_vec())
         } else {
-            Err(classify_error(status, &String::from_utf8_lossy(&body)))
+            Err(with_retry_after(
+                classify_error(status, &String::from_utf8_lossy(&body)),
+                retry_after,
+            ))
         }
     }
 
@@ -589,5 +633,24 @@ mod tests {
         assert_eq!(backoff_delay(0, 0), Duration::from_secs(1));
         assert_eq!(backoff_delay(3, 250), Duration::from_millis(8250));
         assert_eq!(backoff_delay(20, 5000), Duration::from_millis(32_999));
+    }
+
+    #[test]
+    fn retry_after_seconds_are_read() {
+        assert_eq!(parse_retry_after("30"), Some(30));
+        assert_eq!(parse_retry_after(" 5 "), Some(5));
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+        let error = with_retry_after(classify_error(429, ""), Some(12));
+        assert!(matches!(
+            error,
+            DriveError::Retryable {
+                retry_after: Some(12),
+                ..
+            }
+        ));
+        assert_eq!(
+            with_retry_after(DriveError::Unauthorized, Some(12)),
+            DriveError::Unauthorized
+        );
     }
 }

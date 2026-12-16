@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::drive::{backoff_delay, DriveError, FilePage, StorageQuota, MAX_RETRIES};
+use crate::drive::{
+    backoff_delay, DriveError, FilePage, StorageQuota, MAX_RETRIES, MAX_RETRY_AFTER_SECS,
+};
 
 /// Files at or above this size are listed as large.
 pub const LARGE_FILE_BYTES: i64 = 100 * 1024 * 1024;
@@ -61,6 +63,16 @@ impl std::fmt::Display for ScanError {
             Self::Database(message) => write!(formatter, "local database error: {message}"),
             Self::Drive(error) => write!(formatter, "{error}"),
             Self::Auth(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl ScanError {
+    /// A fixed code for failures the window offers a fix for.
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::Drive(DriveError::MissingScope) => Some("missing_scope"),
+            _ => None,
         }
     }
 }
@@ -123,8 +135,18 @@ pub(crate) fn with_retries<S: RefreshAuth, T>(
                         .to_string(),
                 ))
             }
-            Err(DriveError::Retryable { .. } | DriveError::Network(_)) if attempt < MAX_RETRIES => {
-                let delay = backoff_delay(attempt, jitter());
+            Err(error @ (DriveError::Retryable { .. } | DriveError::Network(_)))
+                if attempt < MAX_RETRIES =>
+            {
+                // Google says how long to wait on some rate limits; that
+                // wins over the growing wait.
+                let delay = match error {
+                    DriveError::Retryable {
+                        retry_after: Some(seconds),
+                        ..
+                    } => Duration::from_secs(seconds.min(MAX_RETRY_AFTER_SECS)),
+                    _ => backoff_delay(attempt, jitter()),
+                };
                 on_wait(Some(delay.as_secs().max(1)));
                 sleep(delay, cancel);
                 attempt += 1;
@@ -169,11 +191,17 @@ pub fn run_scan<S: ScanSource>(
             Ok(ScanOutcome::Completed { scan_id, files })
         }
         Ok(None) => {
-            end_run(connection, scan_id, "cancelled", None)?;
+            end_run(connection, scan_id, "cancelled", None, None)?;
             Ok(ScanOutcome::Cancelled)
         }
         Err(error) => {
-            end_run(connection, scan_id, "failed", Some(&error.to_string()))?;
+            end_run(
+                connection,
+                scan_id,
+                "failed",
+                Some(&error.to_string()),
+                error.code(),
+            )?;
             Err(error)
         }
     }
@@ -340,14 +368,15 @@ fn end_run(
     scan_id: i64,
     status: &str,
     message: Option<&str>,
+    code: Option<&str>,
 ) -> Result<(), ScanError> {
     let transaction = connection.unchecked_transaction()?;
     delete_scan_files(&transaction, "=", scan_id)?;
     transaction.execute(
-        "UPDATE scan_runs SET status = ?2, error_message = ?3,
+        "UPDATE scan_runs SET status = ?2, error_message = ?3, error_code = ?4,
              finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
          WHERE id = ?1",
-        params![scan_id, status, message],
+        params![scan_id, status, message, code],
     )?;
     transaction.commit()?;
     Ok(())
@@ -366,6 +395,7 @@ pub fn recover_interrupted(connection: &Connection) -> Result<(), ScanError> {
             id,
             "failed",
             Some("Tidy was closed before the scan finished."),
+            None,
         )?;
     }
     Ok(())
@@ -387,6 +417,9 @@ pub struct ScanRunInfo {
     pub finished_at: Option<String>,
     pub files_seen: i64,
     pub error_message: Option<String>,
+    /// A fixed reason for a failure the window acts on, such as
+    /// "missing_scope". None for other failures.
+    pub error_code: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -456,10 +489,12 @@ fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScanRunInfo> {
         finished_at: row.get(3)?,
         files_seen: row.get(4)?,
         error_message: row.get(5)?,
+        error_code: row.get(6)?,
     })
 }
 
-const RUN_COLUMNS: &str = "id, status, started_at, finished_at, files_seen, error_message";
+const RUN_COLUMNS: &str =
+    "id, status, started_at, finished_at, files_seen, error_message, error_code";
 
 /// The newest scan of any status, to show whether the last try was cancelled
 /// or failed.
@@ -636,10 +671,10 @@ pub fn summary(connection: &Connection, now: &str) -> Result<Option<ScanSummary>
                 Ok((
                     read_run(row)?,
                     StorageInfo {
-                        limit: row.get(6)?,
-                        usage: row.get(7)?,
-                        usage_in_drive: row.get(8)?,
-                        usage_in_trash: row.get(9)?,
+                        limit: row.get(7)?,
+                        usage: row.get(8)?,
+                        usage_in_drive: row.get(9)?,
+                        usage_in_trash: row.get(10)?,
                     },
                 ))
             },
@@ -696,6 +731,9 @@ mod tests {
             .unwrap();
         connection
             .execute_batch(include_str!("../migrations/004_drive_scan.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../migrations/007_scan_error_code.sql"))
             .unwrap();
         connection
     }
@@ -851,6 +889,7 @@ mod tests {
             Err(DriveError::Retryable {
                 status: 403,
                 message: "User rate limit exceeded.".to_string(),
+                retry_after: None,
             }),
             Err(DriveError::Unauthorized),
             page(vec![file("a", "a.txt", 1, None, RECENT)], None),
@@ -870,12 +909,52 @@ mod tests {
     }
 
     #[test]
+    fn retry_after_from_google_sets_the_wait() {
+        let connection = database();
+        let limited = |seconds| {
+            Err(DriveError::Retryable {
+                status: 429,
+                message: "Rate limit".to_string(),
+                retry_after: Some(seconds),
+            })
+        };
+        let mut source = FakeSource::new(vec![
+            limited(7),
+            limited(100_000),
+            page(vec![file("a", "a.txt", 1, None, RECENT)], None),
+        ]);
+        let waits = std::cell::RefCell::new(Vec::new());
+        let sleep = |duration: Duration, _: &AtomicBool| waits.borrow_mut().push(duration);
+        let cancel = AtomicBool::new(false);
+        let progress = Mutex::new(None);
+        run_scan(&connection, &mut source, &cancel, &progress, &sleep).unwrap();
+        assert_eq!(
+            *waits.borrow(),
+            vec![
+                Duration::from_secs(7),
+                Duration::from_secs(MAX_RETRY_AFTER_SECS)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_scan_without_drive_access_records_its_code() {
+        let connection = database();
+        let mut source = FakeSource::new(vec![Err(DriveError::MissingScope)]);
+        assert!(run(&connection, &mut source, &AtomicBool::new(false)).is_err());
+        let latest = latest_run(&connection).unwrap().unwrap();
+        assert_eq!(latest.status, "failed");
+        assert_eq!(latest.error_code.as_deref(), Some("missing_scope"));
+    }
+
+    #[test]
     fn gives_up_after_too_many_retries() {
         let connection = database();
         let busy = || {
             Err(DriveError::Retryable {
                 status: 503,
                 message: "busy".to_string(),
+                retry_after: None,
             })
         };
         let mut source = FakeSource::new((0..=MAX_RETRIES).map(|_| busy()).collect());

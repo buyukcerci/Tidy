@@ -626,6 +626,7 @@ mod tests {
             include_str!("../migrations/004_drive_scan.sql"),
             include_str!("../migrations/005_trash_actions.sql"),
             include_str!("../migrations/006_restore_actions.sql"),
+            include_str!("../migrations/007_scan_error_code.sql"),
         ] {
             connection.execute_batch(migration).unwrap();
         }
@@ -908,6 +909,7 @@ mod tests {
                 DriveError::Retryable {
                     status: 429,
                     message: "Rate limit".to_string(),
+                    retry_after: None,
                 },
                 DriveError::Unauthorized,
             ],
