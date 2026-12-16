@@ -342,7 +342,7 @@ function Results({
           <span className="card-index">Storage</span>
           <strong>{formatBytes(storage.usage)}</strong>
           <span>
-            {storage.limit ? `used of ${formatBytes(storage.limit)}` : "used, no storage limit"}
+            {storage.limit ? `used of ${formatBytes(storage.limit).replace(" ", "\u00a0")}` : "used, no storage limit"}
           </span>
           {usedShare != null ? (
             <span className="storage-bar" aria-hidden="true">

@@ -47,10 +47,8 @@
 }
 
 .review-tab-meta {
-  overflow: hidden;
   font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .review-list.is-stale {
@@ -482,6 +480,44 @@
   flex: 0 0 auto;
   width: 16px;
   height: 16px;
+}
+
+/* WebKitGTK draws its own clear icon in search fields; ours replaces it. */
+.review-search input::-webkit-search-cancel-button,
+.review-search input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+.review-search-clear {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: -6px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #5f6368;
+  padding: 0;
+  cursor: pointer;
+}
+
+.review-search-clear:hover {
+  background: #f1f3f4;
+  color: #202124;
+}
+
+.review-search-clear:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 1px;
+}
+
+.review-search-clear svg {
+  width: 14px;
+  height: 14px;
 }
 
 .review-search input {

@@ -784,6 +784,19 @@ function FilterBar({
           aria-label="Filter by name or folder"
           onChange={(event) => set({ text: event.target.value })}
         />
+        {filters.text ? (
+          <button
+            className="review-search-clear"
+            type="button"
+            aria-label="Clear name filter"
+            title="Clear"
+            onClick={() => set({ text: "" })}
+          >
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="m5.5 5.5 9 9M14.5 5.5l-9 9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+          </button>
+        ) : null}
       </label>
       <select
         className={`review-chip ${filters.extension ? "active" : ""}`}
@@ -876,7 +889,7 @@ function ConfirmDialog({
         </div>
         <div className="review-confirm-total">
           <strong>{formatBytes(bytes)}</strong>
-          <span>{counts.map((item) => `${formatCount(item.count)} ${TAB_LABELS[item.reason].toLowerCase()}`).join(" · ")}</span>
+          <span>{counts.map((item) => reasonCount(item.reason, item.count)).join(" · ")}</span>
         </div>
         {shared > 0 || fullSets > 0 ? (
           <ul className="review-confirm-warnings">
@@ -915,4 +928,11 @@ function ConfirmDialog({
       </div>
     </div>
   );
+}
+
+function reasonCount(reason: Reason, count: number): string {
+  const one = count === 1;
+  if (reason === "duplicate") return `${formatCount(count)} duplicate ${one ? "copy" : "copies"}`;
+  if (reason === "large") return `${formatCount(count)} large ${one ? "file" : "files"}`;
+  return `${formatCount(count)} ${one ? "file" : "files"} not used in a year`;
 }

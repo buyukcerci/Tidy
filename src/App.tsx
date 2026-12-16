@@ -303,8 +303,9 @@ function NavIcon({ name }: { name: Page }) {
   if (name === "Scan") {
     return (
       <svg className="nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
-        <circle cx="10.8" cy="10.8" r="5.8" stroke="currentColor" strokeWidth="1.8" />
-        <path d="m15.2 15.2 4.5 4.5M4 5V3.5h1.5M19 5V3.5h-1.5M4 19v1.5h1.5M19 19v1.5h-1.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M4 16v2.5A1.5 1.5 0 0 0 5.5 20H8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="11.2" cy="11.2" r="3.7" stroke="currentColor" strokeWidth="1.8" />
+        <path d="m14 14 2.5 2.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
       </svg>
     );
   }
@@ -320,7 +321,7 @@ function NavIcon({ name }: { name: Page }) {
 
   return (
     <svg className="nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
-      <path d="M12 6v6l4 2M20 12a8 8 0 1 1-2.3-5.7M20 5v4h-4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 8.9M4.5 4.9v4h4M12 8.2V12l2.8 1.8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
