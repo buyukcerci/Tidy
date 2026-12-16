@@ -82,8 +82,17 @@ fn health_check(app: AppHandle) -> Result<HealthStatus, String> {
     })
 }
 
+// Refreshing the access token talks to Google and the keychain. A sync
+// command runs on the main thread and would freeze the window meanwhile, so
+// the work runs on a blocking worker instead.
 #[tauri::command]
-fn get_connection_status(app: AppHandle) -> Result<ConnectionStatus, String> {
+async fn get_connection_status(app: AppHandle) -> Result<ConnectionStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || connection_status(&app))
+        .await
+        .map_err(|error| format!("status check failed: {error}"))?
+}
+
+fn connection_status(app: &AppHandle) -> Result<ConnectionStatus, String> {
     let data_dir = app
         .path()
         .app_data_dir()
@@ -102,7 +111,7 @@ fn get_connection_status(app: AppHandle) -> Result<ConnectionStatus, String> {
             };
             (ConnectionState::Disconnected, Some(record), authentication)
         }
-        AccountState::Connected(record) => match access_token(&app)? {
+        AccountState::Connected(record) => match access_token(app)? {
             TokenStatus::Ready => (
                 ConnectionState::Connected,
                 Some(record),
@@ -223,12 +232,23 @@ fn cancel_google_connect(state: State<'_, AuthState>) -> Result<(), String> {
     Ok(())
 }
 
+// reqwest's blocking client panics when it is used inside the async runtime,
+// so revoking and the keychain work run on a blocking worker.
 #[tauri::command]
 async fn disconnect_google_account(
     app: AppHandle,
-    state: State<'_, AuthState>,
     erase_local_data: bool,
 ) -> Result<DisconnectOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || disconnect_account(&app, erase_local_data))
+        .await
+        .map_err(|error| format!("disconnect failed: {error}"))?
+}
+
+fn disconnect_account(
+    app: &AppHandle,
+    erase_local_data: bool,
+) -> Result<DisconnectOutcome, String> {
+    let state = app.state::<AuthState>();
     let data_dir = app
         .path()
         .app_data_dir()
