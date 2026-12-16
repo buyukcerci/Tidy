@@ -195,6 +195,21 @@ async fn begin_google_connect(
         Err(join_error) => return Err(format!("sign-in task failed: {join_error}")),
     };
 
+    // Signing in with a different Google account replaces the single account
+    // row. Revoke and remove the previous account's token so it is not left
+    // behind in the keychain with nothing pointing at it.
+    if let AccountState::Connected(previous) | AccountState::Disconnected(previous) =
+        database::get_account_state(&data_dir)?
+    {
+        if previous.subject_id != result.identity.subject_id {
+            let previous_username = oauth::keychain_username(&previous.subject_id);
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                forget_refresh_token(&previous_username)
+            })
+            .await;
+        }
+    }
+
     let username = oauth::keychain_username(&result.identity.subject_id);
     keychain::store_refresh_token(OAUTH_SERVICE, &username, &result.refresh_token)
         .map_err(|error| error.to_string())?;
@@ -254,28 +269,15 @@ fn disconnect_account(
         .app_data_dir()
         .map_err(|error| error.to_string())?;
 
+    // A signed-out account (for example after Google rejected the token)
+    // still has a keychain entry and local data, so it is cleaned up the same
+    // way as a connected one, and the erase choice is honoured.
     let subject_id = match database::get_account_state(&data_dir)? {
-        AccountState::Connected(record) => record.subject_id,
-        AccountState::Disconnected(_) => {
-            let _ = *state
-                .access_token
-                .lock()
-                .map_err(|error| error.to_string())? = None;
-            return Ok(DisconnectOutcome {
-                revoked: true,
-                keychain_cleared: true,
-            });
-        }
+        AccountState::Connected(record) | AccountState::Disconnected(record) => record.subject_id,
         AccountState::NoAccount => return Err("No account is connected.".to_string()),
     };
 
-    let username = oauth::keychain_username(&subject_id);
-    let mut revoked = false;
-    if let Ok(Some(token)) = keychain::load_refresh_token(OAUTH_SERVICE, &username) {
-        revoked = oauth::revoke_token(&token).is_ok();
-    }
-
-    let keychain_cleared = keychain::delete_refresh_token(OAUTH_SERVICE, &username).is_ok();
+    let (revoked, keychain_cleared) = forget_refresh_token(&oauth::keychain_username(&subject_id));
 
     *state
         .access_token
@@ -292,6 +294,17 @@ fn disconnect_account(
         revoked,
         keychain_cleared,
     })
+}
+
+/// Revokes the stored refresh token with Google, then removes it from the
+/// keychain. Blocking; returns (revoked, keychain_cleared).
+fn forget_refresh_token(username: &str) -> (bool, bool) {
+    let revoked = match keychain::load_refresh_token(OAUTH_SERVICE, username) {
+        Ok(Some(token)) => oauth::revoke_token(&token).is_ok(),
+        _ => false,
+    };
+    let keychain_cleared = keychain::delete_refresh_token(OAUTH_SERVICE, username).is_ok();
+    (revoked, keychain_cleared)
 }
 
 pub(crate) fn access_token(app: &AppHandle) -> Result<TokenStatus, String> {
