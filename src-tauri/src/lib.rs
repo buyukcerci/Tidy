@@ -1,6 +1,8 @@
 mod database;
+mod drive;
 mod keychain;
 mod oauth;
+mod scan;
 mod setup;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,11 +22,24 @@ pub struct AuthState {
 }
 
 struct AccessTokenEntry {
-    // The access token is held only in memory and read by the future Drive
-    // layer; nothing here stores or returns it to the frontend.
-    #[allow(dead_code)]
+    // The access token is held only in memory and read by the Drive scan;
+    // nothing here stores or returns it to the frontend.
     token: String,
     expires_at: Instant,
+}
+
+/// The one Drive scan that can run at a time.
+pub struct ScanState {
+    cancel: Mutex<Arc<AtomicBool>>,
+    running: Arc<AtomicBool>,
+    progress: Arc<Mutex<Option<scan::LiveProgress>>>,
+}
+
+#[derive(serde::Serialize)]
+struct ScanProgressView {
+    running: bool,
+    progress: Option<scan::LiveProgress>,
+    latest: Option<scan::ScanRunInfo>,
 }
 
 #[derive(serde::Serialize)]
@@ -319,6 +334,9 @@ async fn begin_google_connect(
         database::get_account_state(&data_dir)?
     {
         if previous.subject_id != result.identity.subject_id {
+            // Scan results belong to the previous account's Drive.
+            let connection = database::connect(&data_dir)?;
+            scan::clear_all(&connection).map_err(|error| error.to_string())?;
             let previous_username = oauth::keychain_username(&previous.subject_id);
             let _ = tauri::async_runtime::spawn_blocking(move || {
                 forget_refresh_token(&previous_username)
@@ -397,6 +415,10 @@ fn disconnect_account(
         AccountState::Connected(record) | AccountState::Disconnected(record) => record.subject_id,
         AccountState::NoAccount => return Err("No account is connected.".to_string()),
     };
+
+    // A running scan is stopped first so it cannot write after the account's
+    // data is erased.
+    stop_scan_and_wait(app, Duration::from_secs(15));
 
     let (revoked, keychain_cleared) = forget_refresh_token(&oauth::keychain_username(&subject_id));
 
@@ -506,6 +528,201 @@ fn oauth_error_message(error: OAuthError) -> String {
     error.to_string()
 }
 
+/// An access token for Drive calls. `force_refresh` drops the cached one
+/// first, after Google rejected it.
+fn drive_access_token(app: &AppHandle, force_refresh: bool) -> Result<String, String> {
+    let state = app.state::<AuthState>();
+    if force_refresh {
+        *state
+            .access_token
+            .lock()
+            .map_err(|error| error.to_string())? = None;
+    }
+    match access_token(app)? {
+        TokenStatus::Ready => {}
+        TokenStatus::RequiresReauthentication(message) => {
+            return Err(format!("{message} Reconnect your account and scan again."))
+        }
+        TokenStatus::TemporarilyUnavailable(message) => return Err(message),
+    }
+    let cached = state
+        .access_token
+        .lock()
+        .map_err(|error| error.to_string())?;
+    cached
+        .as_ref()
+        .map(|entry| entry.token.clone())
+        .ok_or_else(|| "Google sign-in is not ready yet. Try again in a moment.".to_string())
+}
+
+/// Reads Drive through the signed-in account. Read-only: see drive.rs.
+struct LiveSource {
+    app: AppHandle,
+    client: drive::DriveClient,
+    force_refresh: bool,
+}
+
+impl LiveSource {
+    fn token(&mut self) -> Result<String, drive::DriveError> {
+        let force = std::mem::take(&mut self.force_refresh);
+        drive_access_token(&self.app, force).map_err(drive::DriveError::SignIn)
+    }
+}
+
+impl scan::ScanSource for LiveSource {
+    fn storage_quota(&mut self) -> Result<drive::StorageQuota, drive::DriveError> {
+        let token = self.token()?;
+        self.client.storage_quota(&token)
+    }
+
+    fn list_files(
+        &mut self,
+        page_token: Option<&str>,
+    ) -> Result<drive::FilePage, drive::DriveError> {
+        let token = self.token()?;
+        self.client.list_files(&token, page_token)
+    }
+
+    fn refresh_auth(&mut self) -> Result<(), String> {
+        self.force_refresh = true;
+        Ok(())
+    }
+}
+
+/// Starts a read-only scan of the connected account's Drive in the
+/// background. Progress is read with get_scan_progress.
+#[tauri::command]
+fn start_drive_scan(app: AppHandle, state: State<'_, ScanState>) -> Result<(), String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    if !matches!(
+        database::get_account_state(&data_dir)?,
+        AccountState::Connected(_)
+    ) {
+        return Err("Connect your Google account before scanning.".to_string());
+    }
+    let connection = database::connect(&data_dir)?;
+    if state.running.swap(true, Ordering::SeqCst) {
+        return Err("A scan is already running.".to_string());
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    match state.cancel.lock() {
+        Ok(mut current) => *current = cancel.clone(),
+        Err(error) => {
+            state.running.store(false, Ordering::SeqCst);
+            return Err(error.to_string());
+        }
+    }
+    if let Ok(mut progress) = state.progress.lock() {
+        *progress = None;
+    }
+
+    let running = state.running.clone();
+    let progress = state.progress.clone();
+    let mut source = LiveSource {
+        app: app.clone(),
+        client: drive::DriveClient::new(),
+        force_refresh: false,
+    };
+    std::thread::spawn(move || {
+        // The outcome, including any error, is saved in scan_runs.
+        let _ = scan::run_scan(
+            &connection,
+            &mut source,
+            &cancel,
+            &progress,
+            &scan::interruptible_sleep,
+        );
+        running.store(false, Ordering::SeqCst);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_drive_scan(state: State<'_, ScanState>) -> Result<(), String> {
+    state
+        .cancel
+        .lock()
+        .map_err(|error| error.to_string())?
+        .store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+fn stop_scan_and_wait(app: &AppHandle, limit: Duration) {
+    let state = app.state::<ScanState>();
+    if let Ok(cancel) = state.cancel.lock() {
+        cancel.store(true, Ordering::SeqCst);
+    }
+    let deadline = Instant::now() + limit;
+    while state.running.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[tauri::command]
+fn get_scan_progress(
+    app: AppHandle,
+    state: State<'_, ScanState>,
+) -> Result<ScanProgressView, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    let connection = database::connect(&data_dir)?;
+    let latest = scan::latest_run(&connection).map_err(|error| error.to_string())?;
+    let running = state.running.load(Ordering::SeqCst);
+    let progress = if running {
+        state
+            .progress
+            .lock()
+            .map_err(|error| error.to_string())?
+            .clone()
+    } else {
+        None
+    };
+    Ok(ScanProgressView {
+        running,
+        progress,
+        latest,
+    })
+}
+
+// Summing up a large Drive takes a moment, so it runs off the main thread.
+#[tauri::command]
+async fn get_scan_summary(app: AppHandle) -> Result<Option<scan::ScanSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?;
+        let connection = database::connect(&data_dir)?;
+        scan::summary(&connection, "now").map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("summary failed: {error}"))?
+}
+
+/// Drive file ids are letters, digits, '-' and '_'. Anything else is refused
+/// so only a Drive page can be opened.
+fn drive_file_url(file_id: &str) -> Option<String> {
+    let valid = !file_id.is_empty()
+        && file_id.len() <= 200
+        && file_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
+    valid.then(|| format!("https://drive.google.com/open?id={file_id}"))
+}
+
+/// Opens a file from the scan results in Drive in the browser.
+#[tauri::command]
+fn open_in_drive(file_id: String) -> Result<(), String> {
+    let url = drive_file_url(&file_id).ok_or_else(|| "That is not a Drive file id.".to_string())?;
+    opener::open(url).map_err(|_| "Tidy couldn't open your browser.".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -513,12 +730,20 @@ pub fn run() {
             cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             access_token: Mutex::new(None),
         })
+        .manage(ScanState {
+            cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            running: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(Mutex::new(None)),
+        })
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir().map_err(|error| {
                 std::io::Error::new(std::io::ErrorKind::Other, error.to_string())
             })?;
             database::initialize(&data_dir)?;
+            let connection = database::connect(&data_dir)?;
+            scan::recover_interrupted(&connection)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
 
             let window = app.get_webview_window("main").ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "main window not found")
@@ -538,7 +763,12 @@ pub fn run() {
             find_downloaded_client_file,
             begin_google_connect,
             cancel_google_connect,
-            disconnect_google_account
+            disconnect_google_account,
+            start_drive_scan,
+            cancel_drive_scan,
+            get_scan_progress,
+            get_scan_summary,
+            open_in_drive
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tidy application");
@@ -556,5 +786,17 @@ mod tests {
         let config = builtin_from(Some("id-123"), Some("secret")).expect("both values set");
         assert_eq!(config.client_id, "id-123");
         assert_eq!(config.client_secret, "secret");
+    }
+
+    #[test]
+    fn only_drive_file_ids_can_be_opened() {
+        assert_eq!(
+            drive_file_url("1AbC-_9").as_deref(),
+            Some("https://drive.google.com/open?id=1AbC-_9")
+        );
+        assert!(drive_file_url("").is_none());
+        assert!(drive_file_url("a&b=c").is_none());
+        assert!(drive_file_url("../x").is_none());
+        assert!(drive_file_url("https://example.com").is_none());
     }
 }

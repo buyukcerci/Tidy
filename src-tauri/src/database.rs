@@ -11,9 +11,10 @@ pub struct DatabaseStatus {
     pub schema_version: i64,
 }
 
-const MIGRATIONS: [(i64, &str); 2] = [
+const MIGRATIONS: [(i64, &str); 3] = [
     (2, include_str!("../migrations/002_account.sql")),
     (3, include_str!("../migrations/003_auth_state.sql")),
+    (4, include_str!("../migrations/004_drive_scan.sql")),
 ];
 
 const OAUTH_CLIENT_ID_KEY: &str = "google_oauth_client_id";
@@ -40,6 +41,11 @@ pub fn connect(data_dir: &Path) -> Result<Connection, String> {
     fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
     let database_path = data_dir.join("tidy.sqlite3");
     let connection = Connection::open(database_path).map_err(|error| error.to_string())?;
+    // A running scan writes from its own connection while the window reads
+    // progress, so a reader waits briefly instead of failing on a lock.
+    connection
+        .busy_timeout(std::time::Duration::from_secs(10))
+        .map_err(|error| error.to_string())?;
     apply_migrations(&connection)?;
     Ok(connection)
 }
@@ -198,13 +204,9 @@ pub fn erase_local_data(data_dir: &Path) -> Result<(), String> {
     connection
         .execute("DELETE FROM account WHERE id = 1", [])
         .map_err(|error| error.to_string())?;
-    connection
-        .execute_batch(
-            "DROP TABLE IF EXISTS files;
-         DROP TABLE IF EXISTS file_parents;
-         DROP TABLE IF EXISTS scan_runs;",
-        )
-        .map_err(|error| error.to_string())?;
+    // The scan tables are emptied, not dropped: migration 004 is recorded as
+    // applied and would not create them again.
+    crate::scan::clear_all(&connection).map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -289,7 +291,7 @@ mod tests {
         let result = initialize(&data_dir).expect("database should initialize");
 
         assert_eq!(result.status, "ok");
-        assert_eq!(result.schema_version, 3);
+        assert_eq!(result.schema_version, 4);
         assert!(data_dir.join("tidy.sqlite3").exists());
 
         fs::remove_dir_all(data_dir).expect("test database should be removable");
@@ -381,11 +383,26 @@ mod tests {
             AccountState::Connected(_)
         ));
 
+        let connection = connect(&data_dir).unwrap();
+        connection
+            .execute(
+                "INSERT INTO scan_runs (status, started_at) VALUES ('completed', 'x')",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+
         erase_local_data(&data_dir).expect("local data should erase");
         assert!(matches!(
             get_account_state(&data_dir).expect("state should read"),
             AccountState::NoAccount
         ));
+        // The scan tables stay in place, empty, so the next scan can write.
+        let connection = connect(&data_dir).unwrap();
+        let runs: i64 = connection
+            .query_row("SELECT COUNT(*) FROM scan_runs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(runs, 0);
 
         fs::remove_dir_all(data_dir).expect("test database should be removable");
     }
@@ -500,7 +517,7 @@ mod tests {
         drop(connection);
 
         let status = initialize(&data_dir).expect("database should upgrade");
-        assert_eq!(status.schema_version, 3);
+        assert_eq!(status.schema_version, 4);
         set_account_connected(&data_dir, "subject-1", None, None).expect("account should save");
 
         fs::remove_dir_all(data_dir).expect("test database should be removable");

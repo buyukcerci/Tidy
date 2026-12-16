@@ -55,6 +55,24 @@ the same homepage and privacy policy as a GitHub Pages site, as a fallback.
 At sign-in Google warns that the app is unverified. That is expected for your
 own client: choose Advanced, then Go to Tidy.
 
+## Drive scan
+
+The Drive scan page reads the details of every file you own in My Drive (name,
+size, type, dates, checksum, folder) and keeps them in Tidy's local database.
+It never downloads file contents and never changes anything in Drive.
+
+From the results it lists:
+
+- **Duplicate copies:** uploaded files with the same checksum and size. Google
+  Docs, Sheets and Slides have no checksum, so they are not compared.
+- **Large files:** 100 MB or more.
+- **Not used in a year:** files you have neither opened nor changed for a year.
+
+The scan reads 1,000 files per request, waits and retries when Google asks it
+to slow down, and can be cancelled. A new scan replaces the old results only
+when it finishes, so a cancelled or failed scan keeps the last good results.
+Clicking a file opens it in Drive.
+
 ## Development
 
 ```bash

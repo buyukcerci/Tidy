@@ -3,9 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import tidyIcon from "./assets/tidy-icon.png";
 import "./App.css";
 import "./oauth.css";
+import "./scan.css";
 import { useConnection } from "./hooks/useConnection";
 import { AccountArea } from "./components/AccountArea";
 import { OAuthSetup } from "./components/OAuthSetup";
+import { ScanPage } from "./components/ScanPage";
 import { switchToBuiltinOauthClient, type DisconnectOutcome } from "./lib/oauth";
 import { displayAccountName } from "./lib/displayAccountName";
 
@@ -63,6 +65,7 @@ function App() {
   const disconnected = status?.state === "disconnected";
   const oauthSource = status?.oauth_source ?? "none";
   const builtinAvailable = status?.builtin_client_available ?? false;
+  const refreshConnection = connection.refresh;
 
   async function switchToBuiltinClient() {
     try {
@@ -237,6 +240,13 @@ function App() {
             connectedName={connectedName}
             disconnected={disconnected}
             heroAction={heroAction()}
+            onOpenScan={() => setActivePage("Scan")}
+          />
+        ) : activePage === "Scan" ? (
+          <ScanPage
+            connected={status?.state === "connected"}
+            icon={<NavIcon name="Scan" />}
+            onScanEnded={refreshConnection}
           />
         ) : (
           <div className="empty-page">
@@ -308,12 +318,14 @@ function Dashboard({
   connectedName,
   disconnected,
   heroAction,
+  onOpenScan,
 }: {
   health: HealthStatus | null;
   healthError: string | null;
   connectedName: string | null;
   disconnected: boolean;
   heroAction: React.ReactNode;
+  onOpenScan: () => void;
 }) {
   return (
     <div className="dashboard">
@@ -373,6 +385,11 @@ function Dashboard({
             <span className="card-index">03 / ACCOUNT</span>
             <h3>{connectedName ? connectedName : "Connect your Drive"}</h3>
             <p>{connectedName ? "Ready to scan." : "Connect an account to begin organizing your Drive."}</p>
+            {connectedName ? (
+              <button className="link-button card-link" type="button" onClick={onOpenScan}>
+                Go to Drive scan →
+              </button>
+            ) : null}
           </article>
         </div>
       </section>
