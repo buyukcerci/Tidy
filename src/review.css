@@ -108,12 +108,50 @@
   cursor: pointer;
 }
 
+/* Drawn by hand: WebKitGTK's native checkbox clips its tick at some
+   zoom levels, so the box and the check are ours. */
 .pick-row input[type="checkbox"] {
-  width: 17px;
-  height: 17px;
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
   margin: 0;
-  accent-color: #1a73e8;
+  border: 2px solid #5f6368;
+  border-radius: 4px;
+  background-color: #fff;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 12px 12px;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pick-row input[type="checkbox"]:hover {
+  border-color: #1a73e8;
+}
+
+.pick-row input[type="checkbox"]:checked {
+  border-color: #1a73e8;
+  background-color: #1a73e8;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.3 4.8 8.8 9.8 3.4' fill='none' stroke='%23fff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.pick-row input[type="checkbox"]:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+
+.pick-row input[type="checkbox"]:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pick-row input[type="checkbox"] {
+    transition: none;
+  }
 }
 
 .pick-row .file-size {
