@@ -26,8 +26,9 @@ minutes and opens each Google Cloud page for you:
 7. Drop the file into Tidy, choose it, or paste it. Tidy also offers the newest
    `client_secret*.json` it finds in your Downloads folder.
 
-`docs/` holds the same homepage and privacy policy as a GitHub Pages site, in
-case Google refuses `github.com` as an authorized domain.
+Google accepts `github.com` as an authorized domain for your own unverified
+client, and the Publish app button turns on once these are saved. `docs/` holds
+the same homepage and privacy policy as a GitHub Pages site, as a fallback.
 
 At sign-in Google warns that the app is unverified. That is expected for your
 own client: choose Advanced, then Go to Tidy.

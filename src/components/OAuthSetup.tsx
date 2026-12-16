@@ -65,7 +65,7 @@ const STEPS: Step[] = [
     linkLabel: "Open branding page",
     details: [
       "On the Branding page, scroll to App domain and paste the two links below.",
-      "Under Authorized domains, press Add domain and enter the domain below, then press Save.",
+      "Under Authorized domains, press Add domain and enter the domain below, then press Save. Google accepts github.com here for your own client.",
     ],
   },
   {
