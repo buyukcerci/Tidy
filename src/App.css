@@ -227,6 +227,7 @@ button {
   max-width: 1180px;
   margin: 0 auto;
   padding: 48px 5vw 70px;
+  container-type: inline-size;
 }
 
 .hero {
@@ -242,6 +243,11 @@ button {
   border-radius: 24px;
   background: #fff;
   box-shadow: 0 1px 2px rgb(60 64 67 / 8%);
+}
+
+.hero > div:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .hero h1 {
@@ -301,10 +307,9 @@ button {
 
 .hero-orbit {
   position: relative;
-  width: min(34vw, 330px);
-  max-width: 100%;
+  width: 330px;
   height: 260px;
-  flex: 0 0 auto;
+  flex: 0 0 330px;
 }
 
 .orbit {
@@ -434,7 +439,7 @@ button {
 
 .status-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 16px;
   margin-top: 20px;
 }
@@ -490,6 +495,39 @@ button {
   color: #5f6368;
 }
 
+/* The orbit art is drawn for a 330px frame, so the hero stacks instead of
+   squeezing it once the content area gets narrow. */
+@container (max-width: 760px) {
+  .hero {
+    display: block;
+    min-height: 0;
+    padding: 32px 32px 24px;
+  }
+
+  .hero h1 {
+    font-size: clamp(36px, 8cqi, 56px);
+  }
+
+  .hero-orbit {
+    margin: 28px auto 0;
+  }
+}
+
+@container (max-width: 400px) {
+  .hero-orbit {
+    transform: scale(0.82);
+    transform-origin: top center;
+    margin-bottom: -46px;
+  }
+}
+
+@media (max-width: 1000px) and (min-width: 761px) {
+  .sidebar {
+    width: 216px;
+    flex-basis: 216px;
+  }
+}
+
 @media (max-width: 760px) {
   .app-shell {
     display: block;
@@ -535,12 +573,6 @@ button {
     display: block;
     min-height: 0;
     padding: 30px 24px 20px;
-  }
-
-  .hero-orbit {
-    width: 100%;
-    max-width: 330px;
-    margin: 28px auto 0;
   }
 
   .status-grid {
