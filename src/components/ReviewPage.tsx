@@ -13,6 +13,16 @@ import {
   type ReviewSet,
   type TrashStatus,
 } from "../lib/review";
+import {
+  DATE_LABELS,
+  NO_EXTENSION,
+  NO_FILTERS,
+  extensionCounts,
+  fileMatches,
+  filtersActive,
+  type DateRange,
+  type Filters,
+} from "../lib/reviewFilter";
 
 const POLL_MS = 700;
 // How far down the page the back-to-top button appears.
@@ -56,6 +66,7 @@ export function ReviewPage({
   const [result, setResult] = useState<BatchReport | null>(null);
   const wasRunning = useRef(false);
   const [scrolledDown, setScrolledDown] = useState(false);
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
 
   useEffect(() => {
     const check = () => setScrolledDown(window.scrollY > TOP_BUTTON_AFTER_PX);
@@ -132,12 +143,41 @@ export function ReviewPage({
     return undefined;
   }, [running, status, loadStatus, loadQueue]);
 
-  const picked = useMemo(() => [...selection.values()], [selection]);
+  const filtering = filtersActive(filters);
+  // Filters only narrow what is shown. A duplicate set stays whole when any
+  // of its copies matches, so the copy to keep is always in view.
+  const visible = useMemo(() => {
+    const now = Date.now();
+    const matches = (file: FileItem) => fileMatches(file, filters, now);
+    const duplicates = (queue?.duplicates ?? []).filter((set) => set.files.some(matches));
+    const large = (queue?.large.top ?? []).filter(matches);
+    const unused = (queue?.unused.top ?? []).filter(matches);
+    const ids = new Set<string>();
+    duplicates.forEach((set) => set.files.forEach((file) => ids.add(file.id)));
+    large.forEach((file) => ids.add(file.id));
+    unused.forEach((file) => ids.add(file.id));
+    return { duplicates, large, unused, ids };
+  }, [queue, filters]);
+  const extensions = useMemo(
+    () =>
+      extensionCounts([
+        ...(queue?.duplicates ?? []).flatMap((set) => set.files),
+        ...(queue?.large.top ?? []),
+        ...(queue?.unused.top ?? []),
+      ]),
+    [queue]
+  );
+
+  const allPicked = useMemo(() => [...selection.values()], [selection]);
+  // Only picks you can see go to the trash. Picks hidden by filters stay
+  // picked but are left out until the filters show them again.
+  const picked = useMemo(() => allPicked.filter((item) => visible.ids.has(item.file.id)), [allPicked, visible]);
+  const hiddenPicks = allPicked.length - picked.length;
   const pickedBytes = picked.reduce((sum, item) => sum + item.file.bytes, 0);
   const pickedShared = picked.filter((item) => item.file.shared).length;
   const fullSets = useMemo(
-    () => (queue?.duplicates ?? []).filter((set) => set.files.every((file) => selection.has(file.id))).length,
-    [queue, selection]
+    () => visible.duplicates.filter((set) => set.files.every((file) => selection.has(file.id))).length,
+    [visible, selection]
   );
 
   function toggle(file: FileItem, reason: Reason) {
@@ -237,11 +277,22 @@ export function ReviewPage({
     );
   }
 
-  const tabs: { name: Reason; count: number; bytes: number }[] = [
-    { name: "duplicate", count: queue.duplicate_sets, bytes: queue.duplicates.reduce((sum, set) => sum + set.wasted_bytes, 0) },
-    { name: "large", count: queue.large.count, bytes: queue.large.bytes },
-    { name: "unused", count: queue.unused.count, bytes: queue.unused.bytes },
-  ];
+  const sumBytes = (files: FileItem[]) => files.reduce((sum, file) => sum + file.bytes, 0);
+  const tabs: { name: Reason; count: number; bytes: number }[] = filtering
+    ? [
+        {
+          name: "duplicate",
+          count: visible.duplicates.length,
+          bytes: visible.duplicates.reduce((sum, set) => sum + set.wasted_bytes, 0),
+        },
+        { name: "large", count: visible.large.length, bytes: sumBytes(visible.large) },
+        { name: "unused", count: visible.unused.length, bytes: sumBytes(visible.unused) },
+      ]
+    : [
+        { name: "duplicate", count: queue.duplicate_sets, bytes: queue.duplicates.reduce((sum, set) => sum + set.wasted_bytes, 0) },
+        { name: "large", count: queue.large.count, bytes: queue.large.bytes },
+        { name: "unused", count: queue.unused.count, bytes: queue.unused.bytes },
+      ];
   const pickedIn = (reason: Reason) => picked.filter((item) => item.reason === reason).length;
   const showReconnect =
     connected && result?.status === "failed" && (result.error_message ?? "").includes("Reconnect");
@@ -289,6 +340,8 @@ export function ReviewPage({
         </div>
       </section>
 
+      <FilterBar filters={filters} extensions={extensions} onChange={setFilters} />
+
       <div className="review-tabs" role="tablist" aria-label="Suggestions">
         {tabs.map((item) => (
           <button
@@ -302,6 +355,7 @@ export function ReviewPage({
             <span className="review-tab-label">{TAB_LABELS[item.name]}</span>
             <span className="review-tab-meta">
               {item.name === "duplicate" ? plural(item.count, "set", "sets") : plural(item.count, "file", "files")}
+              {filtering ? " shown" : ""}
               {" · "}
               {formatBytes(item.bytes)}
               {pickedIn(item.name) > 0 ? ` · ${formatCount(pickedIn(item.name))} picked` : ""}
@@ -313,18 +367,24 @@ export function ReviewPage({
       <section className={`scan-list review-list ${running ? "is-stale" : ""}`}>
         {tab === "duplicate" ? (
           <DuplicateTab
-            sets={queue.duplicates}
+            sets={visible.duplicates}
             total={queue.duplicate_sets}
+            loaded={queue.duplicates.length}
+            filtering={filtering}
             selection={selection}
             disabled={running}
             onToggle={(file) => toggle(file, "duplicate")}
-            onPickSuggested={() => pickAll(suggestedDuplicatePicks(queue.duplicates), "duplicate")}
-            onClear={() => unpick(queue.duplicates.flatMap((set) => set.files))}
+            onPickSuggested={() => pickAll(suggestedDuplicatePicks(visible.duplicates), "duplicate")}
+            onClear={() => unpick(visible.duplicates.flatMap((set) => set.files))}
+            onClearFilters={() => setFilters(NO_FILTERS)}
             onOpen={open}
           />
         ) : (
           <FileTab
             group={tab === "large" ? queue.large : queue.unused}
+            files={tab === "large" ? visible.large : visible.unused}
+            filtering={filtering}
+            onClearFilters={() => setFilters(NO_FILTERS)}
             emptyText={
               tab === "large"
                 ? `No files over ${formatBytes(queue.large_threshold_bytes)}.`
@@ -365,8 +425,16 @@ export function ReviewPage({
           <div>
             <strong>{plural(picked.length, "file", "files")} picked</strong>
             <span>{formatBytes(pickedBytes)}</span>
+            {hiddenPicks > 0 ? (
+              <span className="review-hidden-picks">
+                {plural(hiddenPicks, "more is", "more are")} hidden by filters and won't be moved.{" "}
+                <button className="link-button inline-link" type="button" onClick={() => setFilters(NO_FILTERS)}>
+                  Show all
+                </button>
+              </span>
+            ) : null}
           </div>
-          {picked.length > 0 ? (
+          {allPicked.length > 0 ? (
             <button className="secondary-action" type="button" onClick={() => setSelection(new Map())} disabled={running}>
               Clear
             </button>
@@ -389,6 +457,7 @@ export function ReviewPage({
           bytes={pickedBytes}
           shared={pickedShared}
           fullSets={fullSets}
+          hidden={hiddenPicks}
           starting={starting}
           onCancel={() => setConfirming(false)}
           onConfirm={confirmMove}
@@ -529,24 +598,30 @@ function ListTools({ children }: { children: ReactNode }) {
 function DuplicateTab({
   sets,
   total,
+  loaded,
+  filtering,
   selection,
   disabled,
   onToggle,
   onPickSuggested,
   onClear,
+  onClearFilters,
   onOpen,
 }: {
   sets: ReviewSet[];
   total: number;
+  loaded: number;
+  filtering: boolean;
   selection: Selection;
   disabled: boolean;
   onToggle: (file: FileItem) => void;
   onPickSuggested: () => void;
   onClear: () => void;
+  onClearFilters: () => void;
   onOpen: (id: string) => void;
 }) {
   if (sets.length === 0) {
-    return <p className="scan-empty">No duplicate copies found.</p>;
+    return filtering ? <NoMatches onClearFilters={onClearFilters} /> : <p className="scan-empty">No duplicate copies found.</p>;
   }
   return (
     <>
@@ -554,7 +629,7 @@ function DuplicateTab({
         <span>Tidy suggests one copy to keep in each set and picks the others. Shared copies are never picked for you.</span>
         <div>
           <button className="link-button" type="button" onClick={onPickSuggested} disabled={disabled}>
-            Pick suggested copies
+            {filtering ? "Pick suggested copies shown" : "Pick suggested copies"}
           </button>
           <button className="link-button" type="button" onClick={onClear} disabled={disabled}>
             Clear
@@ -593,10 +668,10 @@ function DuplicateTab({
           );
         })}
       </ul>
-      {total > sets.length ? (
+      {total > loaded ? (
         <p className="scan-more">
-          Showing the biggest {formatCount(sets.length)} of {formatCount(total)} sets. Scan again after cleaning up to
-          see the rest.
+          {filtering ? "Filters search" : "Showing"} the biggest {formatCount(loaded)} of {formatCount(total)} sets. Scan
+          again after cleaning up to see the rest.
         </p>
       ) : null}
     </>
@@ -605,6 +680,9 @@ function DuplicateTab({
 
 function FileTab({
   group,
+  files,
+  filtering,
+  onClearFilters,
   emptyText,
   showLastUsed,
   selection,
@@ -615,6 +693,9 @@ function FileTab({
   onOpen,
 }: {
   group: { count: number; bytes: number; top: FileItem[] };
+  files: FileItem[];
+  filtering: boolean;
+  onClearFilters: () => void;
   emptyText: string;
   showLastUsed: boolean;
   selection: Selection;
@@ -627,21 +708,25 @@ function FileTab({
   if (group.top.length === 0) {
     return <p className="scan-empty">{emptyText}</p>;
   }
+  if (files.length === 0) {
+    return <NoMatches onClearFilters={onClearFilters} />;
+  }
   return (
     <>
       <ListTools>
         <span>Nothing here is picked for you. Open a file to check it before you pick it.</span>
         <div>
-          <button className="link-button" type="button" onClick={() => onPickAll(group.top)} disabled={disabled}>
-            Pick all {formatCount(group.top.length)}
+          <button className="link-button" type="button" onClick={() => onPickAll(files)} disabled={disabled}>
+            Pick all {formatCount(files.length)}
+            {filtering ? " shown" : ""}
           </button>
-          <button className="link-button" type="button" onClick={() => onClear(group.top)} disabled={disabled}>
+          <button className="link-button" type="button" onClick={() => onClear(files)} disabled={disabled}>
             Clear
           </button>
         </div>
       </ListTools>
       <ul className="file-list">
-        {group.top.map((file) => (
+        {files.map((file) => (
           <PickRow
             key={file.id}
             file={file}
@@ -655,10 +740,77 @@ function FileTab({
       </ul>
       {group.count > group.top.length ? (
         <p className="scan-more">
-          Showing the biggest {formatCount(group.top.length)} of {formatCount(group.count)}.
+          {filtering ? "Filters search" : "Showing"} the biggest {formatCount(group.top.length)} of{" "}
+          {formatCount(group.count)}.
         </p>
       ) : null}
     </>
+  );
+}
+
+function NoMatches({ onClearFilters }: { onClearFilters: () => void }) {
+  return (
+    <div className="scan-empty review-no-matches">
+      <p>No files here match your filters.</p>
+      <button className="link-button" type="button" onClick={onClearFilters}>
+        Clear filters
+      </button>
+    </div>
+  );
+}
+
+function FilterBar({
+  filters,
+  extensions,
+  onChange,
+}: {
+  filters: Filters;
+  extensions: { extension: string; count: number }[];
+  onChange: (filters: Filters) => void;
+}) {
+  const set = (change: Partial<Filters>) => onChange({ ...filters, ...change });
+  return (
+    <div className="review-filters" role="search" aria-label="Filter files">
+      <label className="review-search">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.8" />
+          <path d="m16 16 4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+        <input
+          type="search"
+          value={filters.text}
+          placeholder="Search names and folders"
+          aria-label="Search names and folders"
+          onChange={(event) => set({ text: event.target.value })}
+        />
+      </label>
+      <label className="review-select">
+        <span>Type</span>
+        <select value={filters.extension} onChange={(event) => set({ extension: event.target.value })}>
+          <option value="">All types</option>
+          {extensions.map((item) => (
+            <option key={item.extension} value={item.extension}>
+              {item.extension === NO_EXTENSION ? "No extension" : `.${item.extension}`} ({formatCount(item.count)})
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="review-select">
+        <span>Changed</span>
+        <select value={filters.date} onChange={(event) => set({ date: event.target.value as DateRange })}>
+          {(Object.keys(DATE_LABELS) as DateRange[]).map((range) => (
+            <option key={range} value={range}>
+              {DATE_LABELS[range]}
+            </option>
+          ))}
+        </select>
+      </label>
+      {filtersActive(filters) ? (
+        <button className="link-button" type="button" onClick={() => onChange(NO_FILTERS)}>
+          Clear filters
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -667,6 +819,7 @@ function ConfirmDialog({
   bytes,
   shared,
   fullSets,
+  hidden,
   starting,
   onCancel,
   onConfirm,
@@ -675,6 +828,7 @@ function ConfirmDialog({
   bytes: number;
   shared: number;
   fullSets: number;
+  hidden: number;
   starting: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -722,6 +876,12 @@ function ConfirmDialog({
           </ul>
         ) : null}
         <ul className="review-confirm-notes">
+          {hidden > 0 ? (
+            <li>
+              Only files your filters show are included. {plural(hidden, "other picked file stays", "other picked files stay")}{" "}
+              in your Drive.
+            </li>
+          ) : null}
           <li>Google keeps trashed files for 30 days. You can put them back from Drive's trash until then.</li>
           <li>They still count toward your storage until the trash is emptied.</li>
           <li>Tidy reads each file again first and skips any that changed after the scan.</li>
