@@ -1,5 +1,7 @@
 # Tidy
 
+[Install](#install-and-run) · [Connect Google Drive](docs/connect-google-drive.md) · [Drive scan](docs/drive-scan.md) · [Build and develop](docs/development.md) · [Privacy](PRIVACY.md)
+
 Tidy is a desktop app that shows what you could clean up in your Google Drive.
 It scans the details of your files, such as name, size and dates, and lists:
 
@@ -17,7 +19,7 @@ Tidy has no server. Scan results stay in a database on your computer, and your
 sign-in token stays in the system keychain. See the
 [privacy policy](PRIVACY.md).
 
-## Run it
+## Install and run
 
 There is no ready-made download yet, so you run Tidy from its source. Install
 [Node.js, Rust and Tauri's system packages](docs/development.md#what-you-need),
