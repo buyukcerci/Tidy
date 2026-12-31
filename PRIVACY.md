@@ -1,5 +1,7 @@
 # Tidy privacy policy
 
+[Tidy](README.md) · [Install](README.md#install-and-run) · [Connect Google Drive](docs/connect-google-drive.md) · [Drive scan](docs/drive-scan.md) · [Build and develop](docs/development.md) · **Privacy**
+
 Last updated: December 16, 2026
 
 Tidy is a desktop app that helps you clean up your own Google Drive. It runs

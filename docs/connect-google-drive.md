@@ -1,5 +1,7 @@
 # Connect Google Drive
 
+[Tidy](../README.md) · [Install](../README.md#install-and-run) · **Connect Google Drive** · [Drive scan](drive-scan.md) · [Build and develop](development.md) · [Privacy](../PRIVACY.md)
+
 Tidy signs in to Google through an OAuth client. The client is either built into
 the app or one you make yourself. Both ways Tidy talks to Google directly, with
 no server in between.

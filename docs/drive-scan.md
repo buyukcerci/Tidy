@@ -1,5 +1,7 @@
 # Drive scan
 
+[Tidy](../README.md) · [Install](../README.md#install-and-run) · [Connect Google Drive](connect-google-drive.md) · **Drive scan** · [Build and develop](development.md) · [Privacy](../PRIVACY.md)
+
 The scan reads the details of every file you own, except those in the trash. It
 never downloads file contents and never changes anything in Drive.
 

@@ -1,5 +1,7 @@
 # Build and develop
 
+[Tidy](../README.md) · [Install](../README.md#install-and-run) · [Connect Google Drive](connect-google-drive.md) · [Drive scan](drive-scan.md) · **Build and develop** · [Privacy](../PRIVACY.md)
+
 Tidy is a Tauri 2 app. The window is React and TypeScript, the backend is Rust,
 and data is kept in SQLite.
 
